@@ -2,9 +2,22 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../config/prisma');
 const verifyToken = require('../middleware/verifyToken');
+const { lostReportLimiter } = require('../middleware/rateLimiter');
+const Joi = require('joi');
+const validate = require('../middleware/validate');
 const { post, feed, markFound, deleteReport } = require('../controllers/lostReportController');
 
-router.post('/post', verifyToken, post);
+const lostReportSchema = Joi.object({
+  itemName: Joi.string().min(2).max(100).required(),
+  category: Joi.string().min(2).max(100).required(),
+  description: Joi.string().min(5).max(2000).required(),
+  locationLost: Joi.string().min(2).max(300).required(),
+  dateLost: Joi.string().max(50).required(),
+  howToReach: Joi.string().min(5).max(300).required(),
+  images: Joi.array().items(Joi.string().uri().max(2048)).max(5).optional(),
+});
+
+router.post('/post', verifyToken, lostReportLimiter, validate(lostReportSchema), post);
 router.get('/feed', verifyToken, feed);
 router.patch('/:id/found', verifyToken, markFound);
 router.delete('/:id', verifyToken, deleteReport);
@@ -22,7 +35,7 @@ router.get('/feed/hash', verifyToken, async (req, res) => {
     );
     res.json({ hash: `${count}_${latest}`, serverTime: Date.now() });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    res.status(500).json({ error: 'Request failed. Please try again.' });
   }
 });
 

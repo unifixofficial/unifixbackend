@@ -73,14 +73,18 @@ const getSettings = async (req, res) => {
       isCurrentlyOpen: isComplaintOpen(settings).open,
     });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
 const updateSettings = async (req, res) => {
   try {
     const uid = req.user?.uid;
+    const role = req.user?.role;
     const { isEnabled, timezone, openingTime, closingTime, workingDays, closedMessage } = req.body;
+    if (openingTime !== undefined && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(openingTime)) return sendError(res, 'Invalid opening time', 400);
+    if (closingTime !== undefined && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(closingTime)) return sendError(res, 'Invalid closing time', 400);
+    if (closedMessage !== undefined && closedMessage !== null && closedMessage.length > 500) return sendError(res, 'Closed message too long', 400);
     const existing = await getComplaintSettings();
     const updateData = {};
     if (isEnabled !== undefined) updateData.isEnabled = Boolean(isEnabled);
@@ -102,10 +106,10 @@ const updateSettings = async (req, res) => {
     await createAuditLog({
       action: 'complaint_settings_updated',
       performedBy: uid,
-      performedByRole: 'admin',
+      performedByRole: role || 'admin',
       targetId: 'singleton',
       targetType: 'complaint_settings',
-      metadata: { previous: existing, updated: updateData },
+      metadata: { updated: updateData },
     });
     const dayMap = {
       monday: updated.mondayEnabled,
@@ -126,7 +130,7 @@ const updateSettings = async (req, res) => {
       isCurrentlyOpen: isComplaintOpen(updated).open,
     });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -163,6 +167,12 @@ const submit = async (req, res) => {
     const uid = req.user.uid;
 
     if (!subIssue && !customIssue) return sendError(res, 'Please select or enter an issue', 400);
+    if (photoUrl !== undefined && photoUrl !== null && photoUrl !== '') {
+      const { isAllowedImageUrl } = require('../utils/safeUrl');
+      if (!isAllowedImageUrl(photoUrl)) return sendError(res, 'Invalid photo URL', 400);
+    }
+    if (description && description.length > 2000) return sendError(res, 'Description too long', 400);
+    if (roomDetail && roomDetail.length > 300) return sendError(res, 'Room detail too long', 400);
 
     const user = await prisma.user.findUnique({ where: { id: uid } });
     if (!user) return sendError(res, 'User not found', 404);
@@ -223,6 +233,7 @@ const categoryRecord = await prisma.category.findFirst({
 
     if (assignableTo.length > 0 && requiredDesignation) {
       const staffTokens = await getTokensByDesignation(requiredDesignation, uid, notifyGender);
+      try { const { enqueueBulkPush } = require('../services/notificationQueue'); if (staffTokens.length > 20) { await enqueueBulkPush(staffTokens, 'New Complaint Assigned', 'A new complaint needs attention.', { type: 'new_complaint' }); staffTokens.length = 0; } } catch {}
       const issueTitle = subIssue || customIssue || 'New Issue';
       sendPushNotification(staffTokens, 'New Complaint Assigned', `${user.fullName || 'Someone'} reported: ${issueTitle}. Location: ${building.replace(/\s*—\s*/g, ', ')}`, {
         type: 'new_complaint',
@@ -239,7 +250,7 @@ const categoryRecord = await prisma.category.findFirst({
       assignableStaffCount: assignableTo.length,
     });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -295,7 +306,7 @@ const accept = async (req, res) => {
 
     sendSuccess(res, { message: 'Complaint accepted successfully' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -320,7 +331,7 @@ const updateStatus = async (req, res) => {
     if (status === 'completed') {
       updateData.completedAt = new Date();
       updateData.nextCheckAt = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
-      cancelEscalation(complaintId);
+      await cancelEscalation(complaintId);
     }
 
     await prisma.complaint.update({ where: { id: complaintId }, data: updateData });
@@ -353,7 +364,7 @@ const updateStatus = async (req, res) => {
             const { sendHODResolutionEmail } = require('./escalationController');
             await sendHODResolutionEmail({ ...complaint, id: complaintId, flagResolvedBy: 'staff', flagResolvedAt: new Date() }, 'staff');
           } catch (emailErr) {
-            console.error('HOD resolution email failed:', emailErr.message);
+            logger.error('[Complaint] HOD resolution email failed', { complaintId });
           }
         }
       }
@@ -361,7 +372,7 @@ const updateStatus = async (req, res) => {
 
     sendSuccess(res, { message: `Status updated to ${status}` });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -395,7 +406,7 @@ const reject = async (req, res) => {
       updateData.queueStatus = 'rejected';
       updateData.rejectionReason = reason;
       updateData.nextCheckAt = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
-      cancelEscalation(complaintId);
+      await cancelEscalation(complaintId);
       logger.info('[Complaint] Fully rejected by all staff', { complaintId });
 
       const issueTitle = complaint.subIssue || complaint.customIssue || 'Your complaint';
@@ -414,7 +425,7 @@ const reject = async (req, res) => {
     });
   } catch (error) {
     logger.error('[Complaint] Reject failed', { error: error.message, complaintId: req.body?.complaintId });
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -422,6 +433,8 @@ const rate = async (req, res) => {
   try {
     const { complaintId, rating, comment } = req.body;
     const uid = req.user.uid;
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) return sendError(res, 'Rating must be 1 to 5', 400);
+    if (comment && comment.length > 1000) return sendError(res, 'Comment too long', 400);
 
     const complaint = await prisma.complaint.findUnique({ where: { id: complaintId } });
     if (!complaint) return sendError(res, 'Complaint not found.', 404);
@@ -431,12 +444,13 @@ const rate = async (req, res) => {
     if (!complaint.assignedToId) return sendError(res, 'No staff assigned to rate.', 400);
     if (complaint.ratingDisabled) return sendError(res, 'This complaint cannot be rated.', 400);
 
-    await prisma.complaint.update({
-      where: { id: complaintId },
+    const updated = await prisma.complaint.updateMany({
+      where: { id: complaintId, rating: null },
       data: { rating, ratingComment: comment || null, ratedAt: new Date() },
     });
+    if (updated.count === 0) return sendError(res, 'You have already rated this complaint.', 400);
 
-    const staffUser = await prisma.user.findUnique({ where: { id: complaint.assignedToId } });
+    const staffUser = await prisma.user.findUnique({ where: { id: complaint.assignedToId }, select: { ratingCount: true, ratingTotal: true } });
     if (staffUser) {
       const newCount = (staffUser.ratingCount || 0) + 1;
       const newTotal = (staffUser.ratingTotal || 0) + rating;
@@ -446,54 +460,66 @@ const rate = async (req, res) => {
       });
 
       const stars = '★'.repeat(rating) + '☆'.repeat(5 - rating);
-      await notifyStaffMember(complaint.assignedToId, 'New Rating Received', `You received ${rating}/5 ${stars} for: ${complaint.subIssue || complaint.customIssue || 'a complaint'}`, {
+      await notifyStaffMember(complaint.assignedToId, 'New Rating Received', `You received ${rating}/5 ${stars}`, {
         type: 'new_rating', complaintId,
       });
     }
 
     sendSuccess(res, { message: 'Rating submitted successfully.' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
 const myComplaints = async (req, res) => {
   try {
     const uid = req.user.uid;
-    const since = req.query.since ? new Date(parseInt(req.query.since)) : null;
+    const rawSince = req.query.since ? new Date(parseInt(req.query.since, 10)) : null;
+    const since = rawSince instanceof Date && !Number.isNaN(rawSince.getTime()) ? rawSince : null;
+    const { getPagination } = require('../utils/pagination');
+    const { limit, page, skip } = getPagination(req.query, { defaultLimit: 20, maxLimit: 100 });
+    const where = {
+      submittedById: uid,
+      ...(since ? { updatedAt: { gt: since } } : {}),
+    };
+    const [complaints, total] = await Promise.all([
+      prisma.complaint.findMany({ where, orderBy: { updatedAt: 'desc' }, take: limit, skip }),
+      prisma.complaint.count({ where }),
+    ]);
 
-    const complaints = await prisma.complaint.findMany({
-      where: {
-        submittedById: uid,
-        ...(since ? { updatedAt: { gt: since } } : {}),
-      },
-      orderBy: { updatedAt: 'desc' },
-    });
-
-    sendSuccess(res, { complaints });
+    sendSuccess(res, { complaints, page, limit, total });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
 const staffComplaints = async (req, res) => {
   try {
     const uid = req.user.uid;
-    const since = req.query.since ? new Date(parseInt(req.query.since)) : null;
+    const rawSince = req.query.since ? new Date(parseInt(req.query.since, 10)) : null;
+    const since = rawSince instanceof Date && !Number.isNaN(rawSince.getTime()) ? rawSince : null;
     const sinceFilter = since ? { updatedAt: { gt: since } } : {};
+    const { getPagination } = require('../utils/pagination');
+    const { limit, page, skip } = getPagination(req.query, { defaultLimit: 20, maxLimit: 100 });
 
     const [pendingSnap, assignedSnap, rejectedSnap] = await Promise.all([
       prisma.complaint.findMany({
         where: { assignableTo: { has: uid }, status: 'pending', ...sinceFilter },
         orderBy: { createdAt: 'desc' },
+        take: limit,
+        skip,
       }),
       prisma.complaint.findMany({
         where: { assignedToId: uid, ...sinceFilter },
         orderBy: { createdAt: 'desc' },
+        take: limit,
+        skip,
       }),
       prisma.complaint.findMany({
         where: { rejectedByUids: { has: uid }, ...sinceFilter },
         orderBy: { createdAt: 'desc' },
+        take: limit,
+        skip,
       }),
     ]);
 
@@ -524,16 +550,22 @@ const staffComplaints = async (req, res) => {
       ratingCount: staffUser?.ratingCount || 0,
     });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
 const allComplaints = async (req, res) => {
   try {
-    const complaints = await prisma.complaint.findMany({ orderBy: { createdAt: 'desc' } });
-    sendSuccess(res, { complaints });
+    if (req.user.role !== 'admin' && req.user.role !== 'staff') return sendError(res, 'Forbidden', 403);
+    const { getPagination } = require('../utils/pagination');
+    const { limit, page, skip } = getPagination(req.query, { defaultLimit: 20, maxLimit: 100 });
+    const [complaints, total] = await Promise.all([
+      prisma.complaint.findMany({ orderBy: { createdAt: 'desc' }, take: limit, skip }),
+      prisma.complaint.count(),
+    ]);
+    sendSuccess(res, { complaints, page, limit, total });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 

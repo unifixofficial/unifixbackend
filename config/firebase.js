@@ -17,7 +17,7 @@ if (process.env.FIREBASE_PROJECT_ID) {
   try {
     serviceAccount = require('../serviceAccountKey.json');
   } catch {
-    console.error('serviceAccountKey.json not found and Firebase env vars not set. Exiting.');
+    process.stderr.write('serviceAccountKey.json not found and Firebase env vars not set. Exiting.\n');
     process.exit(1);
   }
 }

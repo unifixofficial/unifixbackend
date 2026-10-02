@@ -1,0 +1,15 @@
+ALTER TABLE "Otp" ADD COLUMN IF NOT EXISTS "attempts" INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS "Otp_expiresAt_idx" ON "Otp"("expiresAt");
+CREATE INDEX IF NOT EXISTS "Complaint_category_idx" ON "Complaint"("category");
+CREATE INDEX IF NOT EXISTS "Complaint_createdAt_idx" ON "Complaint"("createdAt");
+CREATE INDEX IF NOT EXISTS "Complaint_status_createdAt_idx" ON "Complaint"("status", "createdAt");
+CREATE INDEX IF NOT EXISTS "LostFound_createdAt_idx" ON "LostFound"("createdAt");
+CREATE INDEX IF NOT EXISTS "LostFound_status_createdAt_idx" ON "LostFound"("status", "createdAt");
+CREATE INDEX IF NOT EXISTS "User_accountStatus_idx" ON "User"("accountStatus");
+CREATE INDEX IF NOT EXISTS "User_createdAt_idx" ON "User"("createdAt");
+CREATE INDEX IF NOT EXISTS "RaggingReport_status_idx" ON "RaggingReport"("status");
+CREATE INDEX IF NOT EXISTS "AuditLog_targetId_idx" ON "AuditLog"("targetId");
+CREATE INDEX IF NOT EXISTS "NotificationLog_type_idx" ON "NotificationLog"("type");
+CREATE INDEX IF NOT EXISTS "NotificationLog_status_idx" ON "NotificationLog"("status");
+CREATE INDEX IF NOT EXISTS "Complaint_assignableTo_gin_idx" ON "Complaint" USING GIN ("assignableTo");
+CREATE INDEX IF NOT EXISTS "Complaint_rejectedByUids_gin_idx" ON "Complaint" USING GIN ("rejectedByUids");

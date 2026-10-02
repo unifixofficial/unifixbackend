@@ -2,14 +2,23 @@ const { default: rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const { RedisStore } = require('rate-limit-redis');
 const redis = require('../config/redis');
 
+const redisStore = (prefix) => {
+  if (!process.env.REDIS_URL) return undefined;
+  return new RedisStore({
+    sendCommand: (...args) => redis.call(...args),
+    prefix,
+  });
+};
+
 const userOrIpKey = (req) => req.user?.uid || ipKeyGenerator(req);
 
 const generalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 200,
+  max: 300,
   keyGenerator: userOrIpKey,
   standardHeaders: true,
   legacyHeaders: false,
+  store: redisStore('general:'),
   message: { error: 'Too many requests. Please try again later.' },
 });
 
@@ -19,49 +28,19 @@ const authLimiter = rateLimit({
   keyGenerator: ipKeyGenerator,
   standardHeaders: true,
   legacyHeaders: false,
+  store: redisStore('auth:'),
   message: { error: 'Too many auth attempts. Please try again later.' },
 });
 
 const otpLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
   max: 5,
-  keyGenerator: (req) => req.body?.email || ipKeyGenerator(req),
+  keyGenerator: ipKeyGenerator,
   standardHeaders: true,
   legacyHeaders: false,
+  store: redisStore('otp:'),
   message: { error: 'Too many OTP requests. Please wait 10 minutes.' },
 });
-
-// const complaintLimiter = rateLimit({
-//   store: new RedisStore({
-//     sendCommand: (...args) => redis.call(...args),
-//     prefix: 'complaint:',
-//   }),
-//   windowMs: 24 * 60 * 60 * 1000,
-//   max: 10,
-//   keyGenerator: userOrIpKey,
-//   standardHeaders: true,
-//   legacyHeaders: false,
-//   skip: (req) => req.user?.role === 'admin',
-//   handler: (req, res) => {
-//     res.status(429).json({
-//       error: 'You can only submit 10 complaints per day.',
-//       retryAfter: Math.ceil((req.rateLimit.resetTime - Date.now()) / 1000),
-//     });
-//   },
-// });
-
-// const lostReportLimiter = rateLimit({
-//   store: new RedisStore({
-//     sendCommand: (...args) => redis.call(...args),
-//     prefix: 'lostreport:',
-//   }),
-//   windowMs: 24 * 60 * 60 * 1000,
-//   max: 10,
-//   keyGenerator: userOrIpKey,
-//   standardHeaders: true,
-//   legacyHeaders: false,
-//   message: { error: 'Too many lost reports submitted. Please wait 24 hours.' },
-// });
 
 const refreshLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -69,7 +48,63 @@ const refreshLimiter = rateLimit({
   keyGenerator: ipKeyGenerator,
   standardHeaders: true,
   legacyHeaders: false,
+  store: redisStore('refresh:'),
   message: { error: 'Too many refresh attempts. Please try again later.' },
 });
 
-module.exports = { generalLimiter, authLimiter, otpLimiter, refreshLimiter };
+const complaintLimiter = rateLimit({
+  windowMs: 24 * 60 * 60 * 1000,
+  max: 30,
+  keyGenerator: userOrIpKey,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: redisStore('complaint:'),
+  skip: (req) => req.user?.role === 'admin',
+  handler: (req, res) => {
+    res.status(429).json({
+      error: 'Daily complaint limit reached. Please try again tomorrow.',
+    });
+  },
+});
+
+const lostReportLimiter = rateLimit({
+  windowMs: 24 * 60 * 60 * 1000,
+  max: 30,
+  keyGenerator: userOrIpKey,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: redisStore('lostreport:'),
+  message: { error: 'Too many lost reports submitted. Please wait 24 hours.' },
+});
+
+const contactLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  keyGenerator: ipKeyGenerator,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: redisStore('contact:'),
+  message: { error: 'Too many requests. Please try again later.' },
+});
+
+const strictLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 10,
+  keyGenerator: ipKeyGenerator,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: redisStore('strict:'),
+  message: { error: 'Too many attempts. Please try again later.' },
+});
+
+const uploadLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 30,
+  keyGenerator: userOrIpKey,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: redisStore('upload:'),
+  message: { error: 'Too many uploads. Please try again later.' },
+});
+
+module.exports = { generalLimiter, authLimiter, otpLimiter, refreshLimiter, complaintLimiter, lostReportLimiter, contactLimiter, strictLimiter, uploadLimiter };

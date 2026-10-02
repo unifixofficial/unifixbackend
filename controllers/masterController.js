@@ -9,7 +9,9 @@ const registerSSEClient = (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = req.headers.origin;
+  const allowed = ['https://unifix-admin.onrender.com', 'https://unifix-app.onrender.com', 'https://unifixapp.onrender.com'];
+  if (origin && allowed.includes(origin)) res.setHeader('Access-Control-Allow-Origin', origin);
   res.flushHeaders();
 
   const client = { res };
@@ -38,10 +40,10 @@ const broadcastMasterUpdate = (event, data) => {
 
 const notifyAllUsers = async (title, body, data) => {
   try {
-    const devices = await prisma.deviceToken.findMany({ select: { token: true } });
+    const devices = await prisma.deviceToken.findMany({ select: { token: true }, take: 5000 });
     const tokens = [...new Set(devices.map(d => d.token))];
     if (tokens.length > 0) {
-      await sendPushNotification(tokens, title, body, data);
+      try { const { enqueueBulkPush } = require('../services/notificationQueue'); await enqueueBulkPush(tokens, title, body, data); } catch { await sendPushNotification(tokens.slice(0, 500), title, body, data); }
     }
   } catch (err) {
     logger.error('[Master] FCM notify failed', { error: err.message });
@@ -76,7 +78,7 @@ const getAll = async (req, res) => {
 
     sendSuccess(res, { categories, buildings, lfCategories });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -100,7 +102,7 @@ const getAllAdmin = async (req, res) => {
 
     sendSuccess(res, { categories, buildings, lfCategories });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -116,7 +118,7 @@ const createCategory = async (req, res) => {
     broadcastMasterUpdate('category_created', category);
     sendSuccess(res, { category });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -141,7 +143,7 @@ const updateCategory = async (req, res) => {
     broadcastMasterUpdate('category_updated', category);
     sendSuccess(res, { category });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -152,7 +154,7 @@ const deleteCategory = async (req, res) => {
     broadcastMasterUpdate('category_deleted', { id });
     sendSuccess(res, { message: 'Category deleted' });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -168,7 +170,7 @@ const createSubCategory = async (req, res) => {
     broadcastMasterUpdate('subcategory_created', sub);
     sendSuccess(res, { sub });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -189,7 +191,7 @@ const updateSubCategory = async (req, res) => {
     broadcastMasterUpdate('subcategory_updated', sub);
     sendSuccess(res, { sub });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -200,7 +202,7 @@ const deleteSubCategory = async (req, res) => {
     broadcastMasterUpdate('subcategory_deleted', { id });
     sendSuccess(res, { message: 'Sub-category deleted' });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -213,7 +215,7 @@ const createBuilding = async (req, res) => {
     broadcastMasterUpdate('building_created', building);
     sendSuccess(res, { building });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -234,7 +236,7 @@ const updateBuilding = async (req, res) => {
     broadcastMasterUpdate('building_updated', building);
     sendSuccess(res, { building });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -245,7 +247,7 @@ const deleteBuilding = async (req, res) => {
     broadcastMasterUpdate('building_deleted', { id });
     sendSuccess(res, { message: 'Building deleted' });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -254,11 +256,13 @@ const createFloor = async (req, res) => {
     const { buildingId, floorNumber, floorName } = req.body;
     if (!buildingId || floorNumber === undefined || !floorName) return sendError(res, 'buildingId, floorNumber, floorName are required', 400);
 
-    const floor = await prisma.floor.create({ data: { buildingId, floorNumber: parseInt(floorNumber), floorName } });
+    const parsedFloor = parseInt(floorNumber, 10);
+    if (!Number.isFinite(parsedFloor)) return sendError(res, 'Invalid floor number', 400);
+    const floor = await prisma.floor.create({ data: { buildingId, floorNumber: parsedFloor, floorName } });
     broadcastMasterUpdate('floor_created', floor);
     sendSuccess(res, { floor });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -266,11 +270,16 @@ const updateFloor = async (req, res) => {
   try {
     const { id } = req.params;
     const { floorNumber, floorName, isActive } = req.body;
+    let parsedFloor;
+    if (floorNumber !== undefined) {
+      parsedFloor = parseInt(floorNumber, 10);
+      if (!Number.isFinite(parsedFloor)) return sendError(res, 'Invalid floor number', 400);
+    }
 
     const floor = await prisma.floor.update({
       where: { id },
       data: {
-        ...(floorNumber !== undefined && { floorNumber: parseInt(floorNumber) }),
+        ...(floorNumber !== undefined && { floorNumber: parsedFloor }),
         ...(floorName !== undefined && { floorName }),
         ...(isActive !== undefined && { isActive }),
       },
@@ -279,7 +288,7 @@ const updateFloor = async (req, res) => {
     broadcastMasterUpdate('floor_updated', floor);
     sendSuccess(res, { floor });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -290,7 +299,7 @@ const deleteFloor = async (req, res) => {
     broadcastMasterUpdate('floor_deleted', { id });
     sendSuccess(res, { message: 'Floor deleted' });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -306,7 +315,7 @@ const createRoom = async (req, res) => {
     broadcastMasterUpdate('room_created', room);
     sendSuccess(res, { room });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -339,7 +348,7 @@ const updateRoom = async (req, res) => {
 
     sendSuccess(res, { room });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -350,7 +359,7 @@ const deleteRoom = async (req, res) => {
     broadcastMasterUpdate('room_deleted', { id });
     sendSuccess(res, { message: 'Room deleted' });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -367,7 +376,7 @@ const createLFCategory = async (req, res) => {
     broadcastMasterUpdate('lf_category_created', cat);
     sendSuccess(res, { cat });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -388,7 +397,7 @@ const updateLFCategory = async (req, res) => {
     broadcastMasterUpdate('lf_category_updated', cat);
     sendSuccess(res, { cat });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -399,7 +408,7 @@ const deleteLFCategory = async (req, res) => {
     broadcastMasterUpdate('lf_category_deleted', { id });
     sendSuccess(res, { message: 'LF Category deleted' });
   } catch (err) {
-    sendError(res, err.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 

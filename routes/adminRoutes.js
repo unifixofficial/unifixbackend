@@ -37,7 +37,7 @@ router.get('/all-complaints/hash', verifyAdminToken, async (req, res) => {
     const latestTs = latest?.updatedAt?.getTime() ?? 0;
     res.json({ hash: `${count}_${latestTs}`, serverTime: Date.now() });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    res.status(500).json({ error: 'Request failed. Please try again.' });
   }
 });
 
@@ -58,10 +58,19 @@ router.post('/mark-flag-resolved', verifyAdminToken, markFlagResolved);
 
 router.get('/all-lost-reports', verifyAdminToken, async (req, res) => {
   try {
-    const reports = await prisma.lostReport.findMany({ orderBy: { postedAt: 'desc' } });
-    return res.json({ success: true, reports });
+    let limit = parseInt(req.query.limit, 10);
+    if (!Number.isFinite(limit) || limit <= 0) limit = 20;
+    if (limit > 100) limit = 100;
+    let page = parseInt(req.query.page, 10);
+    if (!Number.isFinite(page) || page <= 0) page = 1;
+    const skip = (page - 1) * limit;
+    const [reports, total] = await Promise.all([
+      prisma.lostReport.findMany({ orderBy: { postedAt: 'desc' }, take: limit, skip }),
+      prisma.lostReport.count(),
+    ]);
+    return res.json({ success: true, reports, page, limit, total });
   } catch (e) {
-    return res.json({ success: false, message: e.message });
+    return res.status(500).json({ success: false, message: 'Request failed. Please try again.' });
   }
 });
 
@@ -74,7 +83,7 @@ router.get('/user/:uid', verifyAdminToken, async (req, res) => {
     if (!user) return res.json({ success: false, message: 'User not found' });
     return res.json({ success: true, user });
   } catch (e) {
-    return res.json({ success: false, message: e.message });
+    return res.status(500).json({ success: false, message: 'Request failed. Please try again.' });
   }
 });
 

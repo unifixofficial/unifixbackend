@@ -35,7 +35,7 @@ const signup = async (req, res) => {
     sendSuccess(res, { message: 'OTP sent to your email', email });
   } catch (error) {
     logger.error('[Auth] signup failed', { error: error.message });
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -70,7 +70,7 @@ const verifyOtp = async (req, res) => {
 
     sendSuccess(res, { message: 'Email verified successfully', uid: user.id, token: accessToken, refreshToken });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -91,7 +91,7 @@ const resendOtp = async (req, res) => {
 
     sendSuccess(res, { message: 'OTP resent to your email' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -122,7 +122,7 @@ const forgotPassword = async (req, res) => {
 
     sendSuccess(res, { message: 'OTP sent to your email for password reset' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -151,7 +151,7 @@ const verifyResetOtp = async (req, res) => {
 
     sendSuccess(res, { message: 'Password reset successfully' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -163,6 +163,7 @@ const validateResetOtp = async (req, res) => {
     const record = await prisma.otp.findUnique({
       where: { email_type: { email, type: 'password-reset' } },
     });
+    if (record && typeof record.attempts === 'number' && record.attempts >= 5) return sendError(res, 'Too many attempts. Request a new OTP.', 429);
 
     if (
       !record ||
@@ -175,7 +176,7 @@ const validateResetOtp = async (req, res) => {
 
     sendSuccess(res, { message: 'OTP is valid' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 const login = async (req, res) => {
@@ -231,7 +232,7 @@ logger.info('[Auth] Login successful', { uid: user.id, role: user.role });
     });
   } catch (error) {
     logger.error('[Auth] login failed', { error: error.message });
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -250,6 +251,12 @@ const refreshToken = async (req, res) => {
 
     const stored = await prisma.refreshToken.findUnique({ where: { token } });
     if (!stored || stored.revoked || new Date() > stored.expiresAt) {
+      if (stored && stored.revoked) {
+        try {
+          await prisma.refreshToken.updateMany({ where: { userId: stored.userId, revoked: false }, data: { revoked: true } });
+          await prisma.user.update({ where: { id: stored.userId }, data: { tokenVersion: { increment: 1 } } });
+        } catch {}
+      }
       return sendError(res, 'Refresh token invalid or expired', 401);
     }
 
@@ -270,7 +277,7 @@ const refreshToken = async (req, res) => {
 
     sendSuccess(res, { token: newAccessToken, refreshToken: newRefreshToken });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -281,6 +288,7 @@ const changePassword = async (req, res) => {
 
     const user = await prisma.user.findUnique({ where: { id: uid } });
     if (!user) return sendError(res, 'User not found', 404);
+    if (!user.passwordHash) return sendError(res, 'Password login not available for this account. Please use Google sign-in.', 400);
 
     const valid = await argon2.verify(user.passwordHash, currentPassword);
     if (!valid) return sendError(res, 'Current password is incorrect', 400);
@@ -298,7 +306,7 @@ const changePassword = async (req, res) => {
 
     sendSuccess(res, { message: 'Password changed successfully' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -312,7 +320,7 @@ const updateProfile = async (req, res) => {
     await prisma.user.update({ where: { id: uid }, data: updateData });
     sendSuccess(res, { message: 'Profile updated successfully' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -320,43 +328,61 @@ const completeProfile = async (req, res) => {
   try {
     const uid = req.user?.uid;
     const {
-      phone, gender, profileCompleted,
+      phone, gender,
       year, branch, rollNumber, studentIdCardUrl, studentIdCardName,
       department, teacherId, teacherIdCardUrl, teacherIdCardName,
       employeeId, designation, experience, idCardUrl, idCardName,
-   certificateUrl, certificateName, verificationStatus, rejectionMessage,
+      certificateUrl, certificateName,
       profilePhoto, photoUrl,
     } = req.body;
+    const { isAllowedImageUrl } = require('../utils/safeUrl');
     const resolvedPhotoUrl = photoUrl !== undefined ? photoUrl : profilePhoto;
 
     const updateData = {};
     if (phone !== undefined) updateData.phone = phone;
     if (gender !== undefined) updateData.gender = gender;
-    if (profileCompleted !== undefined) updateData.profileCompleted = profileCompleted;
     if (year !== undefined) updateData.year = year;
     if (branch !== undefined) updateData.branch = branch;
     if (rollNumber !== undefined) updateData.rollNumber = rollNumber;
-    if (studentIdCardUrl !== undefined) updateData.studentIdCardUrl = studentIdCardUrl;
+    if (studentIdCardUrl !== undefined) {
+      if (studentIdCardUrl !== null && !isAllowedImageUrl(studentIdCardUrl)) return sendError(res, 'Invalid ID card URL', 400);
+      updateData.studentIdCardUrl = studentIdCardUrl;
+    }
     if (studentIdCardName !== undefined) updateData.studentIdCardName = studentIdCardName;
     if (department !== undefined) updateData.department = department;
     if (teacherId !== undefined) updateData.teacherId = teacherId;
-    if (teacherIdCardUrl !== undefined) updateData.teacherIdCardUrl = teacherIdCardUrl;
+    if (teacherIdCardUrl !== undefined) {
+      if (teacherIdCardUrl !== null && !isAllowedImageUrl(teacherIdCardUrl)) return sendError(res, 'Invalid ID card URL', 400);
+      updateData.teacherIdCardUrl = teacherIdCardUrl;
+    }
     if (teacherIdCardName !== undefined) updateData.teacherIdCardName = teacherIdCardName;
     if (employeeId !== undefined) updateData.employeeId = employeeId;
     if (designation !== undefined) updateData.designation = designation;
     if (experience !== undefined) updateData.experience = experience;
-    if (idCardUrl !== undefined) updateData.idCardUrl = idCardUrl;
+    if (idCardUrl !== undefined) {
+      if (idCardUrl !== null && !isAllowedImageUrl(idCardUrl)) return sendError(res, 'Invalid ID card URL', 400);
+      updateData.idCardUrl = idCardUrl;
+    }
     if (idCardName !== undefined) updateData.idCardName = idCardName;
-    if (certificateUrl !== undefined) updateData.certificateUrl = certificateUrl;
+    if (certificateUrl !== undefined) {
+      if (certificateUrl !== null && !isAllowedImageUrl(certificateUrl)) return sendError(res, 'Invalid certificate URL', 400);
+      updateData.certificateUrl = certificateUrl;
+    }
     if (certificateName !== undefined) updateData.certificateName = certificateName;
-    if (verificationStatus !== undefined) updateData.verificationStatus = verificationStatus;
-    if (rejectionMessage !== undefined) updateData.rejectionMessage = rejectionMessage;
-if (resolvedPhotoUrl !== undefined) updateData.profilePhoto = resolvedPhotoUrl;
+    if (resolvedPhotoUrl !== undefined) {
+      if (resolvedPhotoUrl !== null && !isAllowedImageUrl(resolvedPhotoUrl)) return sendError(res, 'Invalid photo URL', 400);
+      updateData.profilePhoto = resolvedPhotoUrl;
+    }
+    const current = await prisma.user.findUnique({ where: { id: uid }, select: { profileCompleted: true } });
+    if (current && !current.profileCompleted) {
+      const requiredPresent = updateData.phone !== undefined || phone !== undefined;
+      if (requiredPresent) updateData.profileCompleted = true;
+    }
 
     await prisma.user.update({ where: { id: uid }, data: updateData });
     sendSuccess(res, { message: 'Profile completed successfully' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Failed to complete profile', 500);
   }
 };
 
@@ -375,7 +401,7 @@ const logoutAllDevices = async (req, res) => {
 
     sendSuccess(res, { message: 'Logged out from all devices successfully' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 const deleteAccount = async (req, res) => {
@@ -423,7 +449,7 @@ const deleteAccount = async (req, res) => {
 
     sendSuccess(res, { message: 'Account deleted successfully' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -455,7 +481,7 @@ const reportSecurityIssue = async (req, res) => {
 
     sendSuccess(res, { message: 'Security issue reported successfully. Our team will review it shortly.' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -497,7 +523,7 @@ const requestIdCardUpdate = async (req, res) => {
 
     sendSuccess(res, { message: 'ID card update request submitted. Admin will review it shortly.' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -514,7 +540,7 @@ const myProfile = async (req, res) => {
         teacherId: true, teacherIdCardUrl: true, teacherIdCardName: true,
         employeeId: true, designation: true, experience: true,
         avgRating: true, ratingCount: true, createdAt: true, lastLogin: true,
-        firebaseUid: true, passwordHash: true, profilePhoto: true,
+        firebaseUid: true, profilePhoto: true,
       },
     });
     if (!user) return sendError(res, 'User not found', 404);
@@ -523,13 +549,13 @@ const myProfile = async (req, res) => {
       where: { userId: uid, status: 'pending' },
     });
 
-    const authProvider = user.firebaseUid && !user.passwordHash ? 'google' : 'email';
-    const { firebaseUid, passwordHash, profilePhoto, ...profileData } = user;
+    const authProvider = user.firebaseUid ? 'google' : 'email';
+    const { firebaseUid, profilePhoto, ...profileData } = user;
     const profile = { ...profileData, authProvider, photoUrl: profilePhoto || null };
 
     sendSuccess(res, { profile, hasPendingIdCardRequest: !!pendingIdCard });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -555,7 +581,7 @@ await prisma.deviceToken.deleteMany({
     });
     sendSuccess(res, { message: 'Push token saved successfully.' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -615,7 +641,7 @@ const reportRagging = async (req, res) => {
     sendSuccess(res, { message: 'Ragging report submitted successfully. HOD has been notified.' });
   } catch (error) {
     logger.error('[Auth] reportRagging failed', { error: error.message });
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -800,7 +826,7 @@ const selectRole = async (req, res) => {
     });
   } catch (error) {
     logger.error('[Auth] selectRole failed', { error: error.message });
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -818,7 +844,7 @@ const notifyStaffSignup = async (req, res) => {
 
     sendSuccess(res, { message: 'Admins notified' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 const removePushToken = async (req, res) => {
@@ -832,7 +858,7 @@ const removePushToken = async (req, res) => {
 
     sendSuccess(res, { message: 'Push token removed successfully.' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 

@@ -10,6 +10,11 @@ const post = async (req, res) => {
     if (!itemName || !category || !description || !locationLost || !dateLost || !howToReach) {
       return sendError(res, 'All required fields must be filled.', 400);
     }
+    if (images !== undefined && images !== null) {
+      const { isValidImageList } = require('../utils/safeUrl');
+      if (!isValidImageList(images, 5)) return sendError(res, 'Invalid images', 400);
+    }
+    if (itemName.length > 100 || description.length > 2000 || howToReach.length > 300) return sendError(res, 'Input too long', 400);
 
     const user = await prisma.user.findUnique({ where: { id: uid } });
     if (!user) return sendError(res, 'User not found', 404);
@@ -33,19 +38,19 @@ const post = async (req, res) => {
 
 const ownerTokens = await getTokenForUid(uid);
     const otherTokens = await getTokensByRole(['student', 'teacher'], uid);
-    console.log('[markFound] ownerTokens:', ownerTokens);
-    console.log('[markFound] otherTokens:', otherTokens);
+    void ownerTokens;
+    void otherTokens;
 
     if (ownerTokens.length > 0) {
       await sendPushNotification(ownerTokens, 'Lost Item Report', `You posted a lost item report: ${itemName.trim()}`, { type: 'new_lost_report', reportId: report.id });
     }
     if (otherTokens.length > 0) {
-      await sendPushNotification(otherTokens, 'Lost Item Report', `${user.fullName || 'Someone'} lost: ${itemName.trim()}, Can you help?`, { type: 'new_lost_report', reportId: report.id });
+      try { const { enqueueBulkPush } = require('../services/notificationQueue'); await enqueueBulkPush(otherTokens, 'Lost Item Report', 'A new lost item report was posted.', { type: 'new_lost_report', reportId: report.id }); } catch {}
     }
 
     sendSuccess(res, { reportId: report.id, message: 'Lost report posted successfully.' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -59,10 +64,12 @@ const feed = async (req, res) => {
         prisma.lostReport.findMany({
           where: { status: { in: ['active', 'found'] }, updatedAt: { gt: since } },
           orderBy: { updatedAt: 'desc' },
+          take: 200,
         }),
         prisma.lostReport.findMany({
           where: { status: 'deleted', updatedAt: { gt: since } },
           select: { id: true },
+          take: 200,
         }),
       ]);
 
@@ -95,7 +102,7 @@ const feed = async (req, res) => {
       hasMore,
     });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -118,12 +125,12 @@ const markFound = async (req, res) => {
       await sendPushNotification(ownerTokens, 'Item Found!', `You marked your "${report.itemName}" as found.`, { type: 'lost_report_found', reportId: id });
     }
     if (otherTokens.length > 0) {
-      await sendPushNotification(otherTokens, 'Item Found!', `${report.postedByName || 'Someone'}'s lost "${report.itemName}" has been found!`, { type: 'lost_report_found', reportId: id });
+      try { const { enqueueBulkPush } = require('../services/notificationQueue'); await enqueueBulkPush(otherTokens, 'Item Found!', 'A lost item has been found.', { type: 'lost_report_found', reportId: id }); } catch {}
     }
 
     sendSuccess(res, { message: 'Marked as found.' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -140,7 +147,7 @@ const deleteReport = async (req, res) => {
 
     sendSuccess(res, { message: 'Report deleted.' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 

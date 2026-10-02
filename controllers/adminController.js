@@ -15,6 +15,7 @@ const login = async (req, res) => {
     const user = await prisma.user.findUnique({ where: { email } });
     if (!user || user.role !== 'admin') return sendError(res, 'Invalid admin credentials', 401);
     if (user.accountStatus !== 'active') return sendError(res, 'Account suspended', 403);
+    if (!user.passwordHash) return sendError(res, 'Invalid admin credentials', 401);
 
     const valid = await argon2.verify(user.passwordHash, password);
     if (!valid) return sendError(res, 'Invalid admin credentials', 401);
@@ -33,50 +34,76 @@ const login = async (req, res) => {
     sendSuccess(res, { token, refreshToken });
   } catch (error) {
     logger.error('[Admin] login failed', { error: error.message });
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
+};
+
+const staffSelect = {
+  id: true, fullName: true, email: true, phone: true, role: true,
+  gender: true, profileCompleted: true, verificationStatus: true,
+  rejectionMessage: true, department: true, employeeId: true,
+  designation: true, experience: true, avgRating: true, ratingCount: true,
+  createdAt: true, updatedAt: true, lastLogin: true, accountStatus: true,
 };
 
 const getPendingStaff = async (req, res) => {
   try {
-    const staff = await prisma.user.findMany({
-      where: { role: 'staff', verificationStatus: 'pending' },
-    });
-    sendSuccess(res, { staff });
+    const { getPagination } = require('../utils/pagination');
+    const { limit, page, skip } = getPagination(req.query, { defaultLimit: 20, maxLimit: 100 });
+    const [staff, total] = await Promise.all([
+      prisma.user.findMany({
+        where: { role: 'staff', verificationStatus: 'pending' },
+        select: staffSelect,
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+        skip,
+      }),
+      prisma.user.count({ where: { role: 'staff', verificationStatus: 'pending' } }),
+    ]);
+    sendSuccess(res, { staff, page, limit, total });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
 const getAllStaff = async (req, res) => {
   try {
-    const staff = await prisma.user.findMany({
-      where: { role: 'staff' },
-      orderBy: { createdAt: 'desc' },
-    });
+    const { getPagination } = require('../utils/pagination');
+    const { limit, page, skip } = getPagination(req.query, { defaultLimit: 20, maxLimit: 100 });
+    const [staff, total] = await Promise.all([
+      prisma.user.findMany({
+        where: { role: 'staff' },
+        select: staffSelect,
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+        skip,
+      }),
+      prisma.user.count({ where: { role: 'staff' } }),
+    ]);
 
     const hashInput = staff.map(s => `${s.id}:${s.verificationStatus}:${s.updatedAt?.getTime() ?? 0}`).join('|');
     const hash = crypto.createHash('md5').update(hashInput).digest('hex');
 
-    const clientHash = req.headers['x-data-hash'];
+    const clientHash = req.headers['x-client-hash'];
     if (clientHash && clientHash === hash) {
       return res.status(200).json({ upToDate: true, hash });
     }
 
-    sendSuccess(res, { staff, hash });
+    sendSuccess(res, { staff, hash, page, limit, total });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
 const getStaffById = async (req, res) => {
   try {
     const { uid } = req.params;
-    const staff = await prisma.user.findUnique({ where: { id: uid } });
+    if (!uid || typeof uid !== 'string' || uid.length > 100) return sendError(res, 'Invalid staff id', 400);
+    const staff = await prisma.user.findUnique({ where: { id: uid }, select: staffSelect });
     if (!staff) return sendError(res, 'Staff not found', 404);
-    sendSuccess(res, { staff: { id: staff.id, ...staff } });
+    sendSuccess(res, { staff });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -97,7 +124,7 @@ const approveStaff = async (req, res) => {
     sendSuccess(res, { message: 'Staff approved successfully' });
   } catch (error) {
     logger.error('[Admin] approveStaff failed', { error: error.message });
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -121,7 +148,7 @@ const rejectStaff = async (req, res) => {
     sendSuccess(res, { message: 'Staff rejected and notified' });
   } catch (error) {
     logger.error('[Admin] rejectStaff failed', { error: error.message });
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -157,39 +184,51 @@ const getStats = async (req, res) => {
       },
     });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
 const getAllComplaints = async (req, res) => {
   try {
-    const since = req.query.since ? new Date(parseInt(req.query.since)) : null;
-    const complaints = await prisma.complaint.findMany({
-      where: since ? { updatedAt: { gt: since } } : {},
-      orderBy: { updatedAt: 'desc' },
-    });
-    sendSuccess(res, { complaints });
+    const { getPagination } = require('../utils/pagination');
+    const { limit, page, skip } = getPagination(req.query, { defaultLimit: 20, maxLimit: 100 });
+    const since = req.query.since ? new Date(parseInt(req.query.since, 10)) : null;
+    const validSince = since instanceof Date && !Number.isNaN(since.getTime()) ? since : null;
+    const where = validSince ? { updatedAt: { gt: validSince } } : {};
+    const [complaints, total] = await Promise.all([
+      prisma.complaint.findMany({ where, orderBy: { updatedAt: 'desc' }, take: limit, skip }),
+      prisma.complaint.count({ where }),
+    ]);
+    sendSuccess(res, { complaints, page, limit, total });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
 const getAllUsers = async (req, res) => {
   try {
-    const users = await prisma.user.findMany({
-      select: {
-        id: true, fullName: true, email: true, phone: true, role: true,
-        gender: true, profileCompleted: true, verificationStatus: true,
-        rejectionMessage: true, year: true, branch: true, rollNumber: true,
-        studentIdCardUrl: true, studentIdCardName: true, department: true,
-        teacherIdCardUrl: true, teacherIdCardName: true, employeeId: true,
-        designation: true, avgRating: true, ratingCount: true,
-        createdAt: true, lastLogin: true, accountStatus: true,
-      },
-    });
-    sendSuccess(res, { users });
+    const { getPagination } = require('../utils/pagination');
+    const { limit, page, skip } = getPagination(req.query, { defaultLimit: 20, maxLimit: 100 });
+    const [users, total] = await Promise.all([
+      prisma.user.findMany({
+        select: {
+          id: true, fullName: true, email: true, phone: true, role: true,
+          gender: true, profileCompleted: true, verificationStatus: true,
+          rejectionMessage: true, year: true, branch: true, rollNumber: true,
+          studentIdCardUrl: true, studentIdCardName: true, department: true,
+          teacherIdCardUrl: true, teacherIdCardName: true, employeeId: true,
+          designation: true, avgRating: true, ratingCount: true,
+          createdAt: true, lastLogin: true, accountStatus: true,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+        skip,
+      }),
+      prisma.user.count(),
+    ]);
+    sendSuccess(res, { users, page, limit, total });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -203,16 +242,21 @@ const getUserIdCard = async (req, res) => {
     if (!user) return sendError(res, 'User not found', 404);
     sendSuccess(res, { idCard: user });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
 const getIdCardRequests = async (req, res) => {
   try {
-    const requests = await prisma.idCardRequest.findMany({ orderBy: { requestedAt: 'desc' } });
-    sendSuccess(res, { requests });
+    const { getPagination } = require('../utils/pagination');
+    const { limit, page, skip } = getPagination(req.query, { defaultLimit: 20, maxLimit: 100 });
+    const [requests, total] = await Promise.all([
+      prisma.idCardRequest.findMany({ orderBy: { requestedAt: 'desc' }, take: limit, skip }),
+      prisma.idCardRequest.count(),
+    ]);
+    sendSuccess(res, { requests, page, limit, total });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -241,7 +285,7 @@ const approveIdCard = async (req, res) => {
 
     sendSuccess(res, { message: 'ID card approved and updated successfully' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -262,19 +306,22 @@ const rejectIdCard = async (req, res) => {
     try { await sendIdCardRejectionEmail(request.email, request.fullName, reason || 'Not specified'); } catch {}
     sendSuccess(res, { message: 'ID card request rejected' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
 const getDeletionRequests = async (req, res) => {
   try {
-    const [staffRequests, userDeletions] = await Promise.all([
-      prisma.deletionRequest.findMany({ orderBy: { requestedAt: 'desc' } }),
+    const { getPagination } = require('../utils/pagination');
+    const { limit, page, skip } = getPagination(req.query, { defaultLimit: 20, maxLimit: 100 });
+    const [staffRequests, userDeletions, total] = await Promise.all([
+      prisma.deletionRequest.findMany({ orderBy: { requestedAt: 'desc' }, take: limit, skip }),
       prisma.deletionLog.findMany({ orderBy: { deletedAt: 'desc' }, take: 50 }),
+      prisma.deletionRequest.count(),
     ]);
-    sendSuccess(res, { staffRequests, userDeletions });
+    sendSuccess(res, { staffRequests, userDeletions, page, limit, total });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -297,7 +344,7 @@ const approveDeletion = async (req, res) => {
 
     sendSuccess(res, { message: 'Staff account deleted successfully' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -317,16 +364,21 @@ const rejectDeletion = async (req, res) => {
 
     sendSuccess(res, { message: 'Deletion request rejected' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
 const getSecurityIssues = async (req, res) => {
   try {
-    const issues = await prisma.securityIssue.findMany({ orderBy: { reportedAt: 'desc' } });
-    sendSuccess(res, { issues });
+    const { getPagination } = require('../utils/pagination');
+    const { limit, page, skip } = getPagination(req.query, { defaultLimit: 20, maxLimit: 100 });
+    const [issues, total] = await Promise.all([
+      prisma.securityIssue.findMany({ orderBy: { reportedAt: 'desc' }, take: limit, skip }),
+      prisma.securityIssue.count(),
+    ]);
+    sendSuccess(res, { issues, page, limit, total });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -345,16 +397,21 @@ const resolveSecurityIssue = async (req, res) => {
 
     sendSuccess(res, { message: 'Security issue resolved' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
 const getAllLostFound = async (req, res) => {
   try {
-    const items = await prisma.lostFound.findMany({ orderBy: { createdAt: 'desc' } });
-    sendSuccess(res, { items });
+    const { getPagination } = require('../utils/pagination');
+    const { limit, page, skip } = getPagination(req.query, { defaultLimit: 20, maxLimit: 100 });
+    const [items, total] = await Promise.all([
+      prisma.lostFound.findMany({ orderBy: { createdAt: 'desc' }, take: limit, skip }),
+      prisma.lostFound.count(),
+    ]);
+    sendSuccess(res, { items, page, limit, total });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -367,7 +424,7 @@ const iwillhandle = async (req, res) => {
     if (!complaint) return sendError(res, 'Complaint not found', 404);
 
     const { cancelEscalation } = require('../services/schedulerService');
-    cancelEscalation(complaintId);
+    await cancelEscalation(complaintId);
 
     await prisma.complaint.update({
       where: { id: complaintId },
@@ -390,7 +447,7 @@ const iwillhandle = async (req, res) => {
     sendSuccess(res, { message: 'Marked as admin handling' });
   } catch (error) {
     logger.error('[Admin] iwillhandle failed', { error: error.message });
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -431,7 +488,7 @@ const markFlagResolved = async (req, res) => {
       const { sendHODResolutionEmail } = require('./escalationController');
       await sendHODResolutionEmail({ ...complaint, id: complaintId, flagResolvedAt: resolvedAt, flagResolvedBy: 'admin' }, 'admin');
     } catch (emailErr) {
-      console.error('HOD resolution email failed:', emailErr.message);
+      logger.error('[Admin] HOD resolution email failed', { complaintId, error: emailErr.message });
     }
 
     await createAuditLog({ action: 'admin_resolved_complaint', performedBy: req.admin?.uid, performedByRole: 'admin', targetId: complaintId, targetType: 'complaint' });
@@ -439,7 +496,7 @@ const markFlagResolved = async (req, res) => {
     sendSuccess(res, { message: 'Complaint marked as resolved' });
   } catch (error) {
     logger.error('[Admin] markFlagResolved failed', { error: error.message });
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 

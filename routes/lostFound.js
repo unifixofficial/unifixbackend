@@ -21,7 +21,7 @@ router.get('/feed/hash', verifyToken, async (req, res) => {
     const latestTs = latest?.updatedAt?.getTime() ?? 0;
     res.json({ hash: `${count}_${latestTs}`, serverTime: Date.now() });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    res.status(500).json({ error: 'Request failed. Please try again.' });
   }
 });
 
@@ -30,7 +30,7 @@ router.get('/claims/hash', verifyToken, async (req, res) => {
     const count = await prisma.claim.count();
     res.json({ hash: `${count}`, serverTime: Date.now() });
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    res.status(500).json({ error: 'Request failed. Please try again.' });
   }
 });
 

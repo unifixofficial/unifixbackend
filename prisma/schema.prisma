@@ -128,6 +128,8 @@ tokenVersion        Int                @default(0)
   @@index([role])
   @@index([role, verificationStatus])
   @@index([designation, verificationStatus])
+  @@index([accountStatus])
+  @@index([createdAt])
 }
 
 model RefreshToken {
@@ -165,6 +167,7 @@ model Otp {
   type      String
   expiresAt DateTime
   used      Boolean  @default(false)
+  attempts  Int      @default(0)
   createdAt DateTime @default(now())
 
   userId    String?
@@ -172,6 +175,7 @@ model Otp {
 
   @@unique([email, type])
   @@index([email])
+  @@index([expiresAt])
 }
 
 model Complaint {
@@ -229,6 +233,9 @@ model Complaint {
   @@index([flagged])
   @@index([nextCheckAt])
   @@index([updatedAt])
+  @@index([category])
+  @@index([createdAt])
+  @@index([status, createdAt])
 }
 
 model LostFound {
@@ -256,6 +263,8 @@ model LostFound {
   @@index([postedById])
   @@index([status])
   @@index([updatedAt])
+  @@index([createdAt])
+  @@index([status, createdAt])
 }
 
 model Claim {
@@ -397,6 +406,7 @@ model RaggingReport {
   user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([userId])
+  @@index([status])
 }
 
 model AuditLog {
@@ -414,6 +424,7 @@ model AuditLog {
   @@index([performedById])
   @@index([action])
   @@index([timestamp])
+  @@index([targetId])
 }
 
 model Category {
@@ -545,4 +556,6 @@ model NotificationLog {
 
   @@index([recipientId])
   @@index([sentAt])
+  @@index([type])
+  @@index([status])
 }

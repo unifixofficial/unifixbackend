@@ -1,9 +1,16 @@
 const { Queue } = require('bullmq');
-const redis = require('../config/redis');
+const redisModule = require('../config/redis');
 const { ESCALATION_LIMITS, HOD_EMAIL_DELAY } = require('../config/escalationLimits');
 
+const queueConnection = () => {
+  if (typeof redisModule.createRedisConnection === 'function') {
+    return redisModule.createRedisConnection();
+  }
+  return redisModule;
+};
+
 const escalationQueue = new Queue('escalation', {
-  connection: redis,
+  connection: queueConnection(),
   defaultJobOptions: {
     removeOnComplete: 50,
     removeOnFail: 100,
@@ -13,53 +20,70 @@ const escalationQueue = new Queue('escalation', {
 });
 
 async function scheduleEscalation(complaintId, category, startTime) {
-   const normalizedCategory = category?.toLowerCase().trim();
+  const normalizedCategory = category?.toLowerCase().trim();
   const limit = ESCALATION_LIMITS[normalizedCategory];
   if (!limit) {
-    console.warn(`[Escalation] No limit found for category: "${category}" (normalized: "${normalizedCategory}")`);
     return;
   }
-
   const elapsed = Date.now() - startTime;
   const remaining = Math.max(limit - elapsed, 0);
-
-  const uniqueJobId = `escalate-${complaintId}-${Date.now()}`;
-
-  await escalationQueue.add(
-    'flag-complaint',
-    { complaintId, category },
-    { delay: remaining, jobId: uniqueJobId, removeOnComplete: true }
-  );
+  const jobId = `escalate-${complaintId}`;
+  try {
+    await escalationQueue.add(
+      'flag-complaint',
+      { complaintId, category },
+      { delay: remaining, jobId, removeOnComplete: true }
+    );
+  } catch (err) {
+    if (err && err.message && err.message.includes('JobId')) {
+      return;
+    }
+    throw err;
+  }
 }
 
 async function scheduleHodEmail(complaintId) {
-  await escalationQueue.add(
-    'hod-email',
-    { complaintId },
-    { delay: HOD_EMAIL_DELAY, jobId: `hod-${complaintId}-${Date.now()}`, removeOnComplete: true }
-  );
+  const jobId = `hod-${complaintId}`;
+  try {
+    await escalationQueue.add(
+      'hod-email',
+      { complaintId },
+      { delay: HOD_EMAIL_DELAY, jobId, removeOnComplete: true }
+    );
+  } catch (err) {
+    if (err && err.message && err.message.includes('JobId')) {
+      return;
+    }
+    throw err;
+  }
 }
 
 async function cancelEscalation(complaintId) {
   try {
-    const [delayed, waiting, active] = await Promise.all([
-      escalationQueue.getDelayed(),
-      escalationQueue.getWaiting(),
-      escalationQueue.getActive(),
-    ]);
-    const allJobs = [...delayed, ...waiting, ...active];
-    await Promise.all(
-      allJobs
-        .filter(job => job.data.complaintId === complaintId)
-        .map(job => job.remove())
-    );
+    const flagJobId = `escalate-${complaintId}`;
+    const hodJobId = `hod-${complaintId}`;
+    const flagJob = await escalationQueue.getJob(flagJobId);
+    if (flagJob) {
+      const state = await flagJob.getState();
+      if (state === 'delayed' || state === 'waiting' || state === 'prioritized') {
+        await flagJob.remove();
+      }
+    }
+    const hodJob = await escalationQueue.getJob(hodJobId);
+    if (hodJob) {
+      const hodState = await hodJob.getState();
+      if (hodState === 'delayed' || hodState === 'waiting' || hodState === 'prioritized') {
+        await hodJob.remove();
+      }
+    }
   } catch (err) {
-    console.error(`[Queue] Cancel failed for ${complaintId}:`, err.message);
+    const logger = require('./logger');
+    logger.error('[Queue] Cancel failed', { complaintId });
   }
 }
 
 const cleanupQueue = new Queue('cleanup', {
-  connection: redis,
+  connection: queueConnection(),
   defaultJobOptions: {
     removeOnComplete: 10,
     removeOnFail: 20,
@@ -69,7 +93,6 @@ const cleanupQueue = new Queue('cleanup', {
 });
 
 async function scheduleCleanup() {
-  // Run daily at midnight IST (18:30 UTC)
   await cleanupQueue.add(
     'daily-cleanup',
     {},

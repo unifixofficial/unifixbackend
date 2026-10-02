@@ -5,6 +5,12 @@ const { sendPushNotification, getAllUserTokens, getTokenForUid, getTokensByRole 
 const post = async (req, res) => {
   try {
     const { itemName, category, description, roomNumber, roomLabel, collectLocation, photoUrl } = req.body;
+    if (!itemName || !roomNumber || !collectLocation) return sendError(res, 'Missing required fields', 400);
+    if (photoUrl !== undefined && photoUrl !== null && photoUrl !== '') {
+      const { isAllowedImageUrl } = require('../utils/safeUrl');
+      if (!isAllowedImageUrl(photoUrl)) return sendError(res, 'Invalid photo URL', 400);
+    }
+    if (itemName.length > 100 || (description && description.length > 2000)) return sendError(res, 'Input too long', 400);
     const uid = req.user.uid;
 
     const user = await prisma.user.findUnique({ where: { id: uid } });
@@ -33,12 +39,12 @@ const post = async (req, res) => {
       await sendPushNotification(ownerTokens, 'Lost & Found', `You posted a found item: ${itemName.trim()}, Collect from ${collectLocation.trim()}`, { type: 'new_lost_found', itemId: item.id, postedByRole: user.role || '' });
     }
     if (othersTokens.length > 0) {
-      await sendPushNotification(othersTokens, 'Lost & Found', `${user.fullName || 'Someone'} found: ${itemName.trim()}, Collect from ${collectLocation.trim()}`, { type: 'new_lost_found', itemId: item.id, postedByRole: user.role || '' });
+      try { const { enqueueBulkPush } = require('../services/notificationQueue'); await enqueueBulkPush(othersTokens, 'Lost & Found', 'A new found item was posted.', { type: 'new_lost_found', itemId: item.id }); } catch {}
     }
 
     sendSuccess(res, { itemId: item.id, message: 'Item posted successfully.' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -51,6 +57,7 @@ const feed = async (req, res) => {
       const items = await prisma.lostFound.findMany({
         where: { updatedAt: { gt: since } },
         orderBy: { updatedAt: 'desc' },
+        take: 200,
       });
       return sendSuccess(res, {
     items: items.map(i => ({ ...i, postedBy: i.postedById, createdAt: i.createdAt?.getTime() ?? null, updatedAt: i.updatedAt?.getTime() ?? null, handedAt: i.handedAt?.getTime() ?? null, isMyPost: i.postedById === uid })),
@@ -59,7 +66,9 @@ const feed = async (req, res) => {
       });
     }
 
-    const limit = parseInt(req.query.limit) || 10;
+    let limit = parseInt(req.query.limit, 10);
+    if (!Number.isFinite(limit) || limit <= 0) limit = 10;
+    if (limit > 50) limit = 50;
     const after = req.query.after || null;
 
     const items = await prisma.lostFound.findMany({
@@ -80,7 +89,7 @@ const feed = async (req, res) => {
       hasMore,
     });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -128,12 +137,12 @@ const handover = async (req, res) => {
       await sendPushNotification(ownerTokens, 'Lost & Found: Item Collected', `You handed "${item.itemName}" over to ${handedToName.trim()}.`, { type: 'item_handed_over', itemId });
     }
     if (othersTokens.length > 0) {
-      await sendPushNotification(othersTokens, 'Lost & Found: Item Collected', `"${item.itemName}" has been handed over to ${handedToName.trim()}.`, { type: 'item_handed_over', itemId });
+      try { const { enqueueBulkPush } = require('../services/notificationQueue'); await enqueueBulkPush(othersTokens, 'Lost & Found: Item Collected', 'An item has been handed over.', { type: 'item_handed_over', itemId }); } catch {}
     }
 
     sendSuccess(res, { message: 'Item marked as handed over successfully.' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -142,17 +151,21 @@ const myPosts = async (req, res) => {
     const uid = req.user.uid;
     const since = req.query.since ? new Date(parseInt(req.query.since)) : null;
 
+    const { getPagination } = require('../utils/pagination');
+    const pg = getPagination(req.query, { defaultLimit: 20, maxLimit: 100 });
     const items = await prisma.lostFound.findMany({
       where: {
         postedById: uid,
         ...(since ? { updatedAt: { gt: since } } : {}),
       },
       orderBy: { createdAt: 'desc' },
+      take: pg.take,
+      skip: pg.skip,
     });
 
   sendSuccess(res, { items: items.map(i => ({ ...i, postedBy: i.postedById, createdAt: i.createdAt?.getTime() ?? null, updatedAt: i.updatedAt?.getTime() ?? null, handedAt: i.handedAt?.getTime() ?? null, isMyPost: true })) });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -160,14 +173,18 @@ const claims = async (req, res) => {
   try {
     const since = req.query.since ? new Date(parseInt(req.query.since)) : null;
 
+    const { getPagination: getPg } = require('../utils/pagination');
+    const pgc = getPg(req.query, { defaultLimit: 20, maxLimit: 100 });
     const items = await prisma.claim.findMany({
       where: since ? { createdAt: { gt: since } } : {},
       orderBy: { createdAt: 'desc' },
+      take: pgc.take,
+      skip: pgc.skip,
     });
 
     sendSuccess(res, { items });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 
@@ -185,7 +202,7 @@ const deletePost = async (req, res) => {
 
     sendSuccess(res, { message: 'Post deleted successfully.' });
   } catch (error) {
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 };
 

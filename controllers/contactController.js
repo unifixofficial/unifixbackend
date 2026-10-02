@@ -1,3 +1,4 @@
+const { escapeHtml } = require('../utils/safeUrl');
 const { BrevoClient } = require('@getbrevo/brevo');
 
 const client = new BrevoClient({ apiKey: process.env.BREVO_API_KEY });
@@ -14,16 +15,16 @@ exports.sendContactEmail = async (req, res) => {
       sender: { name: 'UniFiX Contact Form', email: process.env.BREVO_SENDER_EMAIL },
       to: [{ email: process.env.HELPDESK_EMAIL }],
       replyTo: { email, name },
-      subject: `New Contact Form Submission from ${name}`,
+      subject: `New Contact Form Submission from ${escapeHtml(name)}`,
       htmlContent: `
         <h2>New Contact Form Submission</h2>
-        <p><strong>Name:</strong> ${name}</p>
-        <p><strong>Email:</strong> ${email}</p>
-        <p><strong>Phone:</strong> ${phone || 'Not provided'}</p>
-        <p><strong>User Type:</strong> ${userType || 'Not specified'}</p>
+        <p><strong>Name:</strong> ${escapeHtml(name)}</p>
+        <p><strong>Email:</strong> ${escapeHtml(email)}</p>
+        <p><strong>Phone:</strong> ${escapeHtml(phone) || 'Not provided'}</p>
+        <p><strong>User Type:</strong> ${escapeHtml(userType) || 'Not specified'}</p>
         <hr/>
         <p><strong>Message:</strong></p>
-        <p>${message}</p>
+        <p>${escapeHtml(message)}</p>
       `,
     });
 

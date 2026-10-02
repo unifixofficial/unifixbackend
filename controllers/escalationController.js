@@ -212,9 +212,13 @@ async function checkEscalations(req, res) {
     const [assignedComplaints, pendingComplaints] = await Promise.all([
       prisma.complaint.findMany({
         where: { status: { in: ['assigned', 'in_progress'] }, nextCheckAt: { lte: nowDate } },
+        take: 200,
+        orderBy: { nextCheckAt: 'asc' },
       }),
       prisma.complaint.findMany({
         where: { status: 'pending', nextCheckAt: { lte: nowDate } },
+        take: 200,
+        orderBy: { nextCheckAt: 'asc' },
       }),
     ]);
 
@@ -300,7 +304,7 @@ async function checkEscalations(req, res) {
     sendSuccess(res, { flagged: flaggedCount, emailsSent: emailsSentCount });
   } catch (error) {
     logger.error('[Escalation] checkEscalations failed', { error: error.message });
-    sendError(res, error.message);
+    sendError(res, 'Request failed. Please try again.');
   }
 }
 

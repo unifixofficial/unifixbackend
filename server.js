@@ -12,18 +12,22 @@ const cors = require('cors');
 const logger = require('./services/logger');
 const { generalLimiter } = require('./middleware/rateLimiter');
 const errorHandler = require('./middleware/errorHandler');
+const securityHeaders = require('./middleware/securityHeaders');
 
 require('./workers/escalationWorker');
 require('./workers/cleanupWorker');
+require('./workers/notificationWorker');
 
 const app = express();
+app.set('trust proxy', 1);
+app.use(securityHeaders);
 app.use(cors({
   origin: ['https://unifix-admin.onrender.com', 'https://unifix-app.onrender.com', 'http://localhost:5173', 'http://localhost:5174',  'https://unifixapp.onrender.com'],
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
   allowedHeaders: ['Content-Type', 'Authorization', 'x-cron-secret', 'x-platform'],
 }));
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(generalLimiter);
 
 app.use('/auth', require('./routes/auth'));
@@ -35,6 +39,7 @@ app.use('/analytics', require('./routes/analyticsRoutes'));
 app.use('/contact', require('./routes/contact'));
 app.use('/delete-account', require('./routes/deleteAccountRoutes'));
 app.use('/master', require('./routes/masterRoutes'));
+app.use('/uploads', require('./routes/uploads'));
 
 app.get('/health', (req, res) =>
   res.json({ status: 'OK', timestamp: new Date().toISOString() })
@@ -52,6 +57,7 @@ app.listen(PORT, '0.0.0.0', () => {
   logger.info(`Server running on port ${PORT}`);
 });
 
+const prisma = require('./config/prisma');
 setInterval(async () => {
   try {
     await prisma.$queryRaw`SELECT 1`;

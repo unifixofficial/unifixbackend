@@ -4,7 +4,7 @@ const verifyToken = require('../middleware/verifyToken');
 const { allowRoles } = require('../middleware/roleMiddleware');
 const m = require('../controllers/masterController');
 
-router.get('/stream', m.registerSSEClient);
+router.get('/stream', verifyToken, m.registerSSEClient);
 router.get('/all', m.getAll);
 
 const adminOnly = [verifyToken, allowRoles('admin')];
