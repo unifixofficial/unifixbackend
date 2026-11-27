@@ -5,14 +5,18 @@ const { scheduleEscalation, cancelEscalation } = require('../services/schedulerS
 const { createAuditLog } = require('../services/auditLogService');
 const { sendSuccess, sendError } = require('../utils/response');
 const logger = require('../services/logger');
+const cacheService = require('../services/cacheService');
 
-
-
-const getComplaintSettings = async () => {
+const getComplaintSettings = async (forceFresh = false) => {
+  if (!forceFresh) {
+    const cached = cacheService.get('complaint:settings');
+    if (cached) return cached;
+  }
   let settings = await prisma.complaintSettings.findUnique({ where: { id: 'singleton' } });
   if (!settings) {
     settings = await prisma.complaintSettings.create({ data: { id: 'singleton' } });
   }
+  cacheService.set('complaint:settings', settings, 5 * 60 * 1000);
   return settings;
 };
 
@@ -103,6 +107,8 @@ const updateSettings = async (req, res) => {
     }
     if (uid) updateData.updatedById = uid;
     const updated = await prisma.complaintSettings.update({ where: { id: 'singleton' }, data: updateData });
+    cacheService.invalidateComplaintSettings();
+    cacheService.invalidateStats();
     await createAuditLog({
       action: 'complaint_settings_updated',
       performedBy: uid,
@@ -242,6 +248,7 @@ const categoryRecord = await prisma.category.findFirst({
       });
     }
 
+    cacheService.invalidateStats();
     sendSuccess(res, {
       ticketId,
       complaintId: complaint.id,
@@ -304,6 +311,7 @@ const accept = async (req, res) => {
       type: 'complaint_accepted', complaintId, ticketId: complaint.ticketId,
     });
 
+    cacheService.invalidateStats();
     sendSuccess(res, { message: 'Complaint accepted successfully' });
   } catch (error) {
     sendError(res, 'Request failed. Please try again.');
@@ -370,6 +378,7 @@ const updateStatus = async (req, res) => {
       }
     }
 
+    cacheService.invalidateStats();
     sendSuccess(res, { message: `Status updated to ${status}` });
   } catch (error) {
     sendError(res, 'Request failed. Please try again.');
@@ -418,6 +427,7 @@ const reject = async (req, res) => {
     await prisma.complaint.update({ where: { id: complaintId }, data: updateData });
     await createAuditLog({ action: 'complaint_rejected', performedBy: uid, performedByRole: 'staff', targetId: complaintId, targetType: 'complaint', metadata: { reason, allRejected: newAssignableTo.length === 0 } });
 
+    cacheService.invalidateStats();
     sendSuccess(res, {
       message: newAssignableTo.length > 0
         ? 'You rejected this complaint. Other staff can still accept it.'

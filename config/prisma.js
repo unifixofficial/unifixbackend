@@ -22,12 +22,14 @@ const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   max: Math.min(poolMax, 20),
   idleTimeoutMillis: poolIdleTimeout,
-  connectionTimeoutMillis: 10000,
-  allowExitOnIdle: false,
+  connectionTimeoutMillis: 15000,
+  allowExitOnIdle: true,
 });
 
 pool.on('error', (err) => {
   const logger = require('../services/logger');
+  const metrics = require('../services/metrics');
+  metrics.recordPoolError();
   logger.error('[DB] Pool error', { error: err.message });
 });
 

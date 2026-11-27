@@ -2,6 +2,7 @@ const prisma = require('../config/prisma');
 const { sendSuccess, sendError } = require('../utils/response');
 const logger = require('../services/logger');
 const { sendPushNotification } = require('../services/notificationService');
+const cacheService = require('../services/cacheService');
 
 const sseClients = new Set();
 
@@ -28,6 +29,7 @@ const registerSSEClient = (req, res) => {
 };
 
 const broadcastMasterUpdate = (event, data) => {
+  cacheService.invalidateMaster();
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const client of sseClients) {
     try {
@@ -52,6 +54,9 @@ const notifyAllUsers = async (title, body, data) => {
 
 const getAll = async (req, res) => {
   try {
+    const cached = cacheService.get('master:all');
+    if (cached) return sendSuccess(res, cached);
+
     const [categories, buildings, lfCategories] = await Promise.all([
       prisma.category.findMany({
         where: { isActive: true },
@@ -76,7 +81,9 @@ const getAll = async (req, res) => {
       }),
     ]);
 
-    sendSuccess(res, { categories, buildings, lfCategories });
+    const payload = { categories, buildings, lfCategories };
+    cacheService.set('master:all', payload, 5 * 60 * 1000);
+    sendSuccess(res, payload);
   } catch (err) {
     sendError(res, 'Request failed. Please try again.');
   }
@@ -84,6 +91,9 @@ const getAll = async (req, res) => {
 
 const getAllAdmin = async (req, res) => {
   try {
+    const cached = cacheService.get('master:admin_all');
+    if (cached) return sendSuccess(res, cached);
+
     const [categories, buildings, lfCategories] = await Promise.all([
       prisma.category.findMany({
         orderBy: { displayOrder: 'asc' },
@@ -100,7 +110,9 @@ const getAllAdmin = async (req, res) => {
       prisma.lostFoundCategory.findMany({ orderBy: { displayOrder: 'asc' } }),
     ]);
 
-    sendSuccess(res, { categories, buildings, lfCategories });
+    const payload = { categories, buildings, lfCategories };
+    cacheService.set('master:admin_all', payload, 5 * 60 * 1000);
+    sendSuccess(res, payload);
   } catch (err) {
     sendError(res, 'Request failed. Please try again.');
   }

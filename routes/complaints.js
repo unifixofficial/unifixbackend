@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const crypto = require('crypto');
 const prisma = require('../config/prisma');
 const verifyToken = require('../middleware/verifyToken');
 const { allowRoles } = require('../middleware/roleMiddleware');
@@ -35,20 +36,26 @@ router.get('/staff-complaints', verifyToken, allowRoles('staff', 'admin'), staff
 router.get('/staff-complaints/hash', verifyToken, allowRoles('staff', 'admin'), async (req, res) => {
   try {
     const uid = req.user.uid;
-    const [pendingLatest, assignedLatest, rejectedLatest, pc, ac, rc] = await Promise.all([
-      prisma.complaint.findFirst({ where: { assignableTo: { has: uid }, status: 'pending' }, orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-      prisma.complaint.findFirst({ where: { assignedToId: uid }, orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-      prisma.complaint.findFirst({ where: { rejectedByUids: { has: uid } }, orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } }),
-      prisma.complaint.count({ where: { assignableTo: { has: uid }, status: 'pending' } }),
-      prisma.complaint.count({ where: { assignedToId: uid } }),
-      prisma.complaint.count({ where: { rejectedByUids: { has: uid } } }),
+    const where = {
+      OR: [
+        { assignableTo: { has: uid }, status: 'pending' },
+        { assignedToId: uid },
+        { rejectedByUids: { has: uid } },
+      ],
+    };
+    const [count, recent] = await Promise.all([
+      prisma.complaint.count({ where }),
+      prisma.complaint.findMany({
+        where,
+        orderBy: { updatedAt: 'desc' },
+        select: { id: true, status: true, updatedAt: true },
+        take: 5,
+      }),
     ]);
-    const latest = Math.max(
-      pendingLatest?.updatedAt?.getTime() ?? 0,
-      assignedLatest?.updatedAt?.getTime() ?? 0,
-      rejectedLatest?.updatedAt?.getTime() ?? 0,
-    );
-    res.json({ hash: `${pc + ac + rc}_${latest}`, serverTime: Date.now() });
+    const latestTs = recent[0]?.updatedAt?.getTime() ?? 0;
+    const sig = recent.map(r => `${r.id.slice(-6)}:${r.status}:${r.updatedAt.getTime()}`).join('|');
+    const digest = crypto.createHash('md5').update(sig).digest('hex').slice(0, 8);
+    res.json({ hash: `${count}_${latestTs}_${digest}`, serverTime: Date.now() });
   } catch (e) {
     res.status(500).json({ error: 'Request failed. Please try again.' });
   }

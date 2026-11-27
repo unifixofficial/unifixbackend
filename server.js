@@ -57,11 +57,4 @@ app.listen(PORT, '0.0.0.0', () => {
   logger.info(`Server running on port ${PORT}`);
 });
 
-const prisma = require('./config/prisma');
-setInterval(async () => {
-  try {
-    await prisma.$queryRaw`SELECT 1`;
-  } catch {}
-}, 4 * 60 * 1000);
-
 module.exports = app;

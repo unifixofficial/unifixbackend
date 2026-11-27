@@ -6,6 +6,7 @@ const { sendRejectionEmail, sendIdCardRejectionEmail } = require('../services/em
 const { sendSuccess, sendError } = require('../utils/response');
 const { createAuditLog } = require('../services/auditLogService');
 const logger = require('../services/logger');
+const cacheService = require('../services/cacheService');
 
 const login = async (req, res) => {
   try {
@@ -152,8 +153,19 @@ const rejectStaff = async (req, res) => {
   }
 };
 
+let statsCache = { data: null, expiresAt: 0 };
+const STATS_CACHE_TTL_MS = 30 * 1000;
+const invalidateStatsCache = () => {
+  statsCache.expiresAt = 0;
+  statsCache.data = null;
+  cacheService.invalidateStats();
+};
+
 const getStats = async (req, res) => {
   try {
+    const cached = cacheService.get('admin:stats');
+    if (cached) return sendSuccess(res, cached);
+
     const [pending, approved, rejected, students, teachers, complaints, idCards, deletions, security] = await Promise.all([
       prisma.user.count({ where: { role: 'staff', verificationStatus: 'pending' } }),
       prisma.user.count({ where: { role: 'staff', verificationStatus: 'approved' } }),
@@ -172,7 +184,7 @@ const getStats = async (req, res) => {
       complaintStats.total += g._count.status;
     });
 
-    sendSuccess(res, {
+    const payload = {
       stats: {
         pending, approved, rejected,
         total: pending + approved + rejected,
@@ -182,7 +194,9 @@ const getStats = async (req, res) => {
         pendingDeletionRequests: deletions,
         openSecurityIssues: security,
       },
-    });
+    };
+    cacheService.set('admin:stats', payload, 30 * 1000);
+    sendSuccess(res, payload);
   } catch (error) {
     sendError(res, 'Request failed. Please try again.');
   }
