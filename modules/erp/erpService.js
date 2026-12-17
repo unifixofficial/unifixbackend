@@ -74,7 +74,7 @@ class ErpService {
     };
   }
 
-  async getAttendance({ uid, sessionId }) {
+  async getAttendance({ uid, sessionId, refresh = false }) {
     this._assertEnabled();
 
     const effectiveSessionId =
@@ -98,6 +98,7 @@ class ErpService {
     try {
       const raw = await this.client.fetchAttendance({
         upstreamSession: record.upstream,
+        refresh,
       });
 
       const nextUpstream =

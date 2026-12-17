@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node --test tests/pagination.test.js tests/security.test.js tests/image.test.js tests/upload.test.js tests/optimizations.test.js",
+    "test": "node --test tests/pagination.test.js tests/security.test.js tests/image.test.js tests/upload.test.js tests/optimizations.test.js tests/erp.test.js",
     "start": "node server.js",
     "dev": "nodemon server.js"
   },

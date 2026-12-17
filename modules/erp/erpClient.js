@@ -21,7 +21,12 @@ class ErpClientError extends Error {
 class ErpClient {
   constructor(options = {}) {
     this.baseUrl = options.baseUrl || process.env.ERP_BASE_URL || 'https://erp.vcet.edu.in';
-    this.adapter = options.adapter || null;
+    if (options.adapter !== undefined) {
+      this.adapter = options.adapter;
+    } else {
+      const { VcetErpAdapter } = require('./vcetErpAdapter');
+      this.adapter = new VcetErpAdapter({ fetchImpl: options.fetchImpl });
+    }
   }
 
   _requireAdapter() {
@@ -46,9 +51,9 @@ class ErpClient {
   /**
    * Fetches read-only student profile & attendance using an existing ERP session.
    */
-  async fetchAttendance({ upstreamSession }) {
+  async fetchAttendance({ upstreamSession, refresh = false }) {
     const adapter = this._requireAdapter();
-    return adapter.fetchAttendance({ baseUrl: this.baseUrl, upstreamSession });
+    return adapter.fetchAttendance({ baseUrl: this.baseUrl, upstreamSession, refresh });
   }
 
   /**

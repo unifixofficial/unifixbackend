@@ -64,9 +64,11 @@ function createErpController(service = defaultService) {
 
     getAttendance: async (req, res) => {
       try {
+        const refresh = req.query?.refresh === 'true' || req.query?.refresh === '1';
         const data = await service.getAttendance({
           uid: req.user.uid,
           sessionId: extractErpSessionId(req),
+          refresh,
         });
         return sendSuccess(res, { attendance: data });
       } catch (err) {
