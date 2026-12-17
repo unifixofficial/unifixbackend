@@ -107,4 +107,24 @@ const uploadLimiter = rateLimit({
   message: { error: 'Too many uploads. Please try again later.' },
 });
 
-module.exports = { generalLimiter, authLimiter, otpLimiter, refreshLimiter, complaintLimiter, lostReportLimiter, contactLimiter, strictLimiter, uploadLimiter };
+const erpAuthLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyGenerator: userOrIpKey,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: redisStore('erp-auth:'),
+  message: { error: 'Too many ERP login attempts. Please try again later.', code: 'ERP_RATE_LIMITED' },
+});
+
+const erpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  keyGenerator: userOrIpKey,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: redisStore('erp:'),
+  message: { error: 'Too many ERP requests. Please try again later.', code: 'ERP_RATE_LIMITED' },
+});
+
+module.exports = { generalLimiter, authLimiter, otpLimiter, refreshLimiter, complaintLimiter, lostReportLimiter, contactLimiter, strictLimiter, uploadLimiter, erpAuthLimiter, erpLimiter };

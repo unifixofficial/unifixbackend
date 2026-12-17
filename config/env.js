@@ -38,4 +38,8 @@ jwtRefreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '30d',
   cloudinaryCloudName: process.env.CLOUDINARY_CLOUD_NAME,
   cloudinaryApiKey: process.env.CLOUDINARY_API_KEY,
   cloudinaryApiSecret: process.env.CLOUDINARY_API_SECRET,
+  erpIntegrationEnabled: process.env.ERP_INTEGRATION_ENABLED === 'true',
+  erpBaseUrl: process.env.ERP_BASE_URL || 'https://erp.vcet.edu.in',
+  erpSessionEncryptionKey: process.env.ERP_SESSION_ENCRYPTION_KEY || '',
+  erpSessionTtlSeconds: parseInt(process.env.ERP_SESSION_TTL_SECONDS || '1800', 10),
 };

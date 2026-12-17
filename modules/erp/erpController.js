@@ -1,0 +1,94 @@
+const { ErpService } = require('./erpService');
+const { sendSuccess } = require('../../utils/response');
+const logger = require('../../services/logger');
+
+const defaultService = new ErpService();
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function extractErpSessionId(req) {
+  const raw = req.headers['x-erp-session'];
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return UUID_REGEX.test(trimmed) ? trimmed : null;
+}
+
+function handleErpError(res, err) {
+  const status = err?.status && Number.isInteger(err.status) ? err.status : 500;
+  const code = err?.code || 'ERP_ERROR';
+
+  // Mark all ERP auth/session errors with X-Auth-Scope: erp so the mobile
+  // client never confuses an ERP expiry with UniFiX JWT expiration.
+  res.setHeader('X-Auth-Scope', 'erp');
+
+  if (status >= 500) {
+    logger.error('[ERP] Request failed', { code, status, message: err?.message });
+  } else {
+    logger.warn('[ERP] Client/session error', { code, status });
+  }
+
+  return res.status(status).json({
+    error: status === 500 ? 'Unable to reach VCET ERP right now. Please try again.' : err.message,
+    code,
+    authScope: 'erp',
+  });
+}
+
+function createErpController(service = defaultService) {
+  return {
+    getStatus: async (req, res) => {
+      try {
+        const result = await service.getStatus({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+        });
+        return sendSuccess(res, result);
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    login: async (req, res) => {
+      try {
+        const { loginId, password } = req.body;
+        const result = await service.login({
+          uid: req.user.uid,
+          loginId: String(loginId).trim(),
+          password: String(password),
+        });
+        return sendSuccess(res, result);
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    getAttendance: async (req, res) => {
+      try {
+        const data = await service.getAttendance({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+        });
+        return sendSuccess(res, { attendance: data });
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    logout: async (req, res) => {
+      try {
+        const result = await service.logout({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+        });
+        return sendSuccess(res, result);
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+  };
+}
+
+module.exports = {
+  ...createErpController(),
+  createErpController,
+};
