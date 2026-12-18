@@ -51,5 +51,6 @@ router.get('/fees/receipt/:studentBillId', erpLimiter, validateParams(billParams
 router.get('/transactions', erpLimiter, validateQuery(transactionsQuerySchema), erpController.getTransactions);
 router.get('/updates', erpLimiter, validateQuery(updatesQuerySchema), erpController.getUpdates);
 router.get('/profile', erpLimiter, erpController.getProfile);
+router.get('/profile/photo', erpLimiter, erpController.getProfilePhoto);
 
 module.exports = router;

@@ -85,6 +85,10 @@ class ErpClient {
     return this._requireAdapter().fetchFullProfile({ baseUrl: this.baseUrl, upstreamSession });
   }
 
+  async fetchProfilePhoto({ upstreamSession }) {
+    return this._requireAdapter().fetchProfilePhoto({ baseUrl: this.baseUrl, upstreamSession });
+  }
+
   async keepAliveSession({ upstreamSession }) {
     if (!this.adapter || typeof this.adapter.keepAliveSession !== 'function') {
       return { active: true, remainingMs: 1800000, ttlSeconds: 1800, updatedUpstreamSession: upstreamSession };

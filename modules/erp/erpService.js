@@ -391,6 +391,22 @@ class ErpService {
     });
   }
 
+  async getProfilePhoto({ uid, sessionId, refresh = false }) {
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: 'profile_photo',
+      ttlSeconds: 21600,
+      refresh,
+      fetcher: (upstreamSession) => this.client.fetchProfilePhoto({ upstreamSession }),
+      normalizer: (raw) => ({
+        hasPhoto: Boolean(raw?.hasPhoto && raw?.photoDataUrl),
+        photoDataUrl: raw?.hasPhoto && raw?.photoDataUrl ? raw.photoDataUrl : null,
+        mimeType: raw?.mimeType || null,
+      }),
+    });
+  }
+
   async logout({ uid, sessionId }) {
     const effectiveSessionId =
       sessionId || (await this.sessionStore.getActiveSessionIdForUser(uid));

@@ -951,6 +951,85 @@ class VcetErpAdapter {
     };
   }
 
+  async fetchProfilePhoto({ baseUrl, upstreamSession }) {
+    const jar = this._requireJar(upstreamSession);
+    const res = await this._fetch(
+      `${baseUrl}/restApi/getStudentProfileImageById.png`,
+      { method: 'GET', headers: { Accept: 'image/*' } },
+      jar
+    );
+
+    if (isLoginRedirect(res, baseUrl) || res.status === 401 || res.status === 403) {
+      throw new ErpClientError('Your VCET ERP session has expired. Please sign in to ERP again.', {
+        status: 401,
+        code: 'ERP_SESSION_EXPIRED',
+      });
+    }
+
+    const updatedUpstreamSession = {
+      ...upstreamSession,
+      cookies: jar.toObject(),
+    };
+
+    if (!res.ok) {
+      return {
+        hasPhoto: false,
+        photoDataUrl: null,
+        mimeType: null,
+        updatedUpstreamSession,
+      };
+    }
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+    if (buf.length < 16 || buf.length > MAX_PHOTO_BYTES) {
+      return {
+        hasPhoto: false,
+        photoDataUrl: null,
+        mimeType: null,
+        updatedUpstreamSession,
+      };
+    }
+
+    // Detect real MIME type from magic bytes (JUNO returns JPEG bytes with image/png header).
+    let mimeType = null;
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+      mimeType = 'image/jpeg';
+    } else if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      mimeType = 'image/png';
+    } else if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+      mimeType = 'image/gif';
+    } else if (
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      mimeType = 'image/webp';
+    }
+
+    if (!mimeType) {
+      const prefix = buf.subarray(0, 256).toString('utf8');
+      if (prefix.includes('login.htm') || prefix.includes('LoginPageApp')) {
+        throw new ErpClientError('Your VCET ERP session has expired. Please sign in to ERP again.', {
+          status: 401,
+          code: 'ERP_SESSION_EXPIRED',
+        });
+      }
+      return {
+        hasPhoto: false,
+        photoDataUrl: null,
+        mimeType: null,
+        updatedUpstreamSession,
+      };
+    }
+
+    return {
+      hasPhoto: true,
+      photoDataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
+      mimeType,
+      updatedUpstreamSession,
+    };
+  }
+
   async fetchOverview({ baseUrl, upstreamSession }) {
     const jar = this._requireJar(upstreamSession);
 

@@ -233,6 +233,19 @@ function createErpController(service = defaultService) {
       }
     },
 
+    getProfilePhoto: async (req, res) => {
+      try {
+        const photo = await service.getProfilePhoto({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          refresh: isRefreshRequested(req),
+        });
+        return sendSuccess(res, { photo });
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
     logout: async (req, res) => {
       try {
         const result = await service.logout({
