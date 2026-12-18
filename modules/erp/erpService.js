@@ -1,16 +1,36 @@
 const { ErpClient, ErpClientError } = require('./erpClient');
 const { ErpSessionStore } = require('./erpSessionStore');
-const { normalizeAttendanceResponse } = require('./erpNormalizer');
+const { ErpCache } = require('./erpCache');
+const {
+  normalizeAttendanceResponse,
+  normalizeTermsResponse,
+  normalizeSubjectsResponse,
+  normalizeSyllabusResponse,
+  normalizeResultsResponse,
+  normalizeAssignmentsResponse,
+  normalizeFeesResponse,
+  normalizeTransactionsResponse,
+  normalizeUpdatesResponse,
+  normalizeProfileResponse,
+  normalizeOverviewResponse,
+} = require('./erpNormalizer');
 
 /**
  * Modular, read-only ERP service coordinating feature flags, isolated session
- * lifecycle, upstream authentication, and attendance normalization.
- * Designed to support future read-only modules (results, fees, timetable, profile).
+ * lifecycle, request deduplication/caching, upstream retrieval, and normalization.
  */
 class ErpService {
   constructor(options = {}) {
     this.client = options.client || new ErpClient();
     this.sessionStore = options.sessionStore || new ErpSessionStore();
+    this.cache =
+      options.cache ||
+      new ErpCache({
+        redis: this.sessionStore.redis,
+        encryptionKey: this.sessionStore.explicitKey,
+        fallbackSecret: this.sessionStore.fallbackSecret,
+        isProduction: this.sessionStore.isProduction,
+      });
     this.isEnabledFn =
       options.isEnabledFn || (() => process.env.ERP_INTEGRATION_ENABLED === 'true');
   }
@@ -28,53 +48,7 @@ class ErpService {
     }
   }
 
-  async getStatus({ uid, sessionId }) {
-    const enabled = this.isEnabled();
-    if (!enabled) {
-      return {
-        enabled: false,
-        connected: false,
-        reason: 'ERP_INTEGRATION_DISABLED',
-      };
-    }
-
-    const activeId = sessionId
-      ? (await this.sessionStore.getSession(uid, sessionId))
-        ? sessionId
-        : null
-      : await this.sessionStore.getActiveSessionIdForUser(uid);
-
-    return {
-      enabled: true,
-      connected: Boolean(activeId),
-      reason: activeId ? null : 'ERP_SESSION_REQUIRED',
-    };
-  }
-
-  async login({ uid, loginId, password }) {
-    this._assertEnabled();
-
-    const authResult = await this.client.authenticate({ loginId, password });
-    if (!authResult || !authResult.upstreamSession) {
-      throw new ErpClientError('Failed to establish VCET ERP session.', {
-        status: 502,
-        code: 'ERP_UPSTREAM_INVALID_RESPONSE',
-      });
-    }
-
-    const { sessionId, expiresAt } = await this.sessionStore.createSession(
-      uid,
-      authResult.upstreamSession
-    );
-
-    return {
-      erpSessionId: sessionId,
-      expiresAt,
-      studentHint: authResult.studentHint || null,
-    };
-  }
-
-  async getAttendance({ uid, sessionId, refresh = false }) {
+  async _requireSession(uid, sessionId) {
     this._assertEnabled();
 
     const effectiveSessionId =
@@ -95,31 +69,333 @@ class ErpService {
       });
     }
 
+    return { effectiveSessionId, record };
+  }
+
+  async _executeWithSession({ uid, sessionId, resourceKey, ttlSeconds = 300, refresh = false, fetcher, normalizer }) {
+    const { effectiveSessionId, record } = await this._requireSession(uid, sessionId);
+
+    const { data } = await this.cache.getOrLoad({
+      uid,
+      sessionId: effectiveSessionId,
+      resourceKey,
+      ttlSeconds,
+      refresh,
+      loader: async () => {
+        try {
+          const raw = await fetcher(record.upstream);
+          const nextUpstream =
+            raw?.updatedUpstreamSession !== undefined
+              ? raw.updatedUpstreamSession
+              : record.upstream;
+          await this.sessionStore.touchSession(
+            uid,
+            effectiveSessionId,
+            nextUpstream,
+            undefined,
+            record
+          );
+          return normalizer(raw);
+        } catch (err) {
+          if (err?.code === 'ERP_SESSION_EXPIRED') {
+            await this.sessionStore.deleteSession(uid, effectiveSessionId);
+            await this.cache.invalidateUser(uid);
+          }
+          throw err;
+        }
+      },
+    });
+
+    return data;
+  }
+
+  async getStatus({ uid, sessionId, verifyUpstream = false }) {
+    const enabled = this.isEnabled();
+    if (!enabled) {
+      return {
+        enabled: false,
+        connected: false,
+        reason: 'ERP_INTEGRATION_DISABLED',
+      };
+    }
+
+    let activeId = null;
+    let record = null;
+    if (sessionId) {
+      record = await this.sessionStore.getSession(uid, sessionId);
+      if (record) activeId = sessionId;
+    }
+    if (!activeId) {
+      const recoveredId = await this.sessionStore.getActiveSessionIdForUser(uid);
+      if (recoveredId) {
+        record = await this.sessionStore.getSession(uid, recoveredId);
+        if (record) activeId = recoveredId;
+      }
+    }
+
+    if (!activeId || !record) {
+      return {
+        enabled: true,
+        connected: false,
+        reason: 'ERP_SESSION_REQUIRED',
+      };
+    }
+
+    if (!verifyUpstream) {
+      return {
+        enabled: true,
+        connected: true,
+        erpSessionId: activeId,
+        reason: null,
+      };
+    }
+
     try {
-      const raw = await this.client.fetchAttendance({
-        upstreamSession: record.upstream,
-        refresh,
+      const keepAlive = await this.client.keepAliveSession({ upstreamSession: record.upstream });
+      await this.sessionStore.touchSession(
+        uid,
+        activeId,
+        keepAlive.updatedUpstreamSession || record.upstream,
+        keepAlive.ttlSeconds,
+        record
+      );
+      return {
+        enabled: true,
+        connected: true,
+        upstreamReachable: true,
+        erpSessionId: activeId,
+        remainingMs: keepAlive.remainingMs,
+        reason: null,
+      };
+    } catch (err) {
+      if (err?.code === 'ERP_SESSION_EXPIRED') {
+        await this.sessionStore.deleteSession(uid, activeId);
+        await this.cache.invalidateUser(uid);
+        return {
+          enabled: true,
+          connected: false,
+          upstreamReachable: true,
+          reason: 'ERP_SESSION_EXPIRED',
+        };
+      }
+
+      // Temporary network/upstream outage must NOT destroy a valid stored session.
+      return {
+        enabled: true,
+        connected: true,
+        upstreamReachable: false,
+        erpSessionId: activeId,
+        reason: err?.code || 'ERP_UPSTREAM_UNAVAILABLE',
+      };
+    }
+  }
+
+  async login({ uid, loginId, password }) {
+    this._assertEnabled();
+
+    const authResult = await this.client.authenticate({ loginId, password });
+    if (!authResult || !authResult.upstreamSession) {
+      throw new ErpClientError('Failed to establish VCET ERP session.', {
+        status: 502,
+        code: 'ERP_UPSTREAM_INVALID_RESPONSE',
       });
+    }
 
-      const nextUpstream =
-        raw?.updatedUpstreamSession !== undefined
-          ? raw.updatedUpstreamSession
-          : record.upstream;
+    await this.cache.invalidateUser(uid);
+    const { sessionId, expiresAt } = await this.sessionStore.createSession(
+      uid,
+      authResult.upstreamSession
+    );
 
-      await this.sessionStore.touchSession(uid, effectiveSessionId, nextUpstream);
+    return {
+      erpSessionId: sessionId,
+      expiresAt,
+      studentHint: authResult.studentHint || null,
+    };
+  }
 
-      return normalizeAttendanceResponse(raw);
+  async getAttendance({ uid, sessionId, refresh = false }) {
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: 'attendance',
+      ttlSeconds: 300,
+      refresh,
+      fetcher: (upstreamSession) => this.client.fetchAttendance({ upstreamSession, refresh }),
+      normalizer: (raw) => normalizeAttendanceResponse(raw),
+    });
+  }
+
+  async getOverview({ uid, sessionId, refresh = false }) {
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: 'overview',
+      ttlSeconds: 300,
+      refresh,
+      fetcher: (upstreamSession) => this.client.fetchOverview({ upstreamSession }),
+      normalizer: (raw) => normalizeOverviewResponse(raw),
+    });
+  }
+
+  async getTerms({ uid, sessionId, refresh = false }) {
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: 'terms',
+      ttlSeconds: 900,
+      refresh,
+      fetcher: (upstreamSession) => this.client.fetchTerms({ upstreamSession }),
+      normalizer: (raw) => ({ terms: normalizeTermsResponse(raw?.terms) }),
+    });
+  }
+
+  async getSubjects({ uid, sessionId, termId, refresh = false }) {
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: `subjects:${termId || 'current'}`,
+      ttlSeconds: 600,
+      refresh,
+      fetcher: (upstreamSession) => this.client.fetchSubjects({ upstreamSession, termId }),
+      normalizer: (raw) =>
+        normalizeSubjectsResponse({
+          ...raw,
+          terms: normalizeTermsResponse(raw?.terms),
+        }),
+    });
+  }
+
+  async getSyllabus({ uid, sessionId, subjectId, refresh = false }) {
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: `syllabus:${subjectId}`,
+      ttlSeconds: 1800,
+      refresh,
+      fetcher: (upstreamSession) => this.client.fetchSyllabus({ upstreamSession, subjectId }),
+      normalizer: (raw) => normalizeSyllabusResponse(raw),
+    });
+  }
+
+  async getResults({ uid, sessionId, examScheduleId, refresh = false }) {
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: `results:${examScheduleId || 'latest'}`,
+      ttlSeconds: 600,
+      refresh,
+      fetcher: (upstreamSession) => this.client.fetchResults({ upstreamSession, examScheduleId }),
+      normalizer: (raw) => normalizeResultsResponse(raw),
+    });
+  }
+
+  async getAssignments({ uid, sessionId, termId, refresh = false }) {
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: `assignments:${termId || 'current'}`,
+      ttlSeconds: 300,
+      refresh,
+      fetcher: (upstreamSession) => this.client.fetchAssignments({ upstreamSession, termId }),
+      normalizer: (raw) =>
+        normalizeAssignmentsResponse({
+          ...raw,
+          terms: normalizeTermsResponse(raw?.terms),
+        }),
+    });
+  }
+
+  async getFees({ uid, sessionId, refresh = false }) {
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: 'fees',
+      ttlSeconds: 600,
+      refresh,
+      fetcher: (upstreamSession) => this.client.fetchFees({ upstreamSession }),
+      normalizer: (raw) => normalizeFeesResponse(raw),
+    });
+  }
+
+  async getTransactions({ uid, sessionId, fromDate, toDate, refresh = false }) {
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: `transactions:${fromDate || 'all'}:${toDate || 'now'}`,
+      ttlSeconds: 300,
+      refresh,
+      fetcher: (upstreamSession) =>
+        this.client.fetchTransactions({ upstreamSession, fromDate, toDate }),
+      normalizer: (raw) => normalizeTransactionsResponse(raw?.transactions),
+    });
+  }
+
+  async getFeeReceiptPdf({ uid, sessionId, studentBillId }) {
+    const { effectiveSessionId, record } = await this._requireSession(uid, sessionId);
+
+    // Ensure the requested studentBillId belongs to this authenticated student's own fee bills.
+    const fees = await this.getFees({ uid, sessionId: effectiveSessionId });
+    const ownsBill = fees.receipts.some((r) => r.studentBillId === String(studentBillId));
+    if (!ownsBill) {
+      throw new ErpClientError('Fee receipt not found for your account.', {
+        status: 404,
+        code: 'ERP_RECEIPT_NOT_FOUND',
+      });
+    }
+
+    try {
+      const result = await this.client.fetchReceiptPdf({
+        upstreamSession: record.upstream,
+        studentBillId,
+      });
+      await this.sessionStore.touchSession(
+        uid,
+        effectiveSessionId,
+        result.updatedUpstreamSession || record.upstream
+      );
+      return { buffer: result.buffer, filename: result.filename };
     } catch (err) {
       if (err?.code === 'ERP_SESSION_EXPIRED') {
         await this.sessionStore.deleteSession(uid, effectiveSessionId);
+        await this.cache.invalidateUser(uid);
       }
       throw err;
     }
   }
 
+  async getUpdates({ uid, sessionId, month, year, refresh = false }) {
+    const now = new Date();
+    const m = month || now.getMonth() + 1;
+    const y = year || now.getFullYear();
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: `updates:${y}-${m}`,
+      ttlSeconds: 300,
+      refresh,
+      fetcher: (upstreamSession) => this.client.fetchUpdates({ upstreamSession, month: m, year: y }),
+      normalizer: (raw) => normalizeUpdatesResponse(raw),
+    });
+  }
+
+  async getProfile({ uid, sessionId, refresh = false }) {
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: 'profile',
+      ttlSeconds: 900,
+      refresh,
+      fetcher: (upstreamSession) => this.client.fetchFullProfile({ upstreamSession }),
+      normalizer: (raw) => normalizeProfileResponse(raw),
+    });
+  }
+
   async logout({ uid, sessionId }) {
     const effectiveSessionId =
       sessionId || (await this.sessionStore.getActiveSessionIdForUser(uid));
+
+    await this.cache.invalidateUser(uid);
 
     if (effectiveSessionId) {
       const record = await this.sessionStore.getSession(uid, effectiveSessionId);

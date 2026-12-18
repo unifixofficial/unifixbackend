@@ -11,6 +11,44 @@ const erpLoginSchema = Joi.object({
   }),
 });
 
+const refreshFlag = Joi.string().valid('true', 'false', '1', '0').optional();
+
+const termQuerySchema = Joi.object({
+  termId: Joi.string().trim().pattern(/^[0-9a-zA-Z_-]{1,32}$/).optional(),
+  refresh: refreshFlag,
+});
+
+const resultsQuerySchema = Joi.object({
+  examScheduleId: Joi.string().trim().pattern(/^[0-9a-zA-Z_=-]{1,128}$/).optional(),
+  refresh: refreshFlag,
+});
+
+const transactionsQuerySchema = Joi.object({
+  fromDate: Joi.string().isoDate().optional(),
+  toDate: Joi.string().isoDate().optional(),
+  refresh: refreshFlag,
+});
+
+const updatesQuerySchema = Joi.object({
+  month: Joi.number().integer().min(1).max(12).optional(),
+  year: Joi.number().integer().min(2020).max(2035).optional(),
+  refresh: refreshFlag,
+});
+
+const subjectParamsSchema = Joi.object({
+  subjectId: Joi.string().trim().pattern(/^[0-9a-zA-Z_-]{1,32}$/).required(),
+});
+
+const billParamsSchema = Joi.object({
+  studentBillId: Joi.string().trim().pattern(/^[0-9a-fA-F_-]{8,64}$/).required(),
+});
+
 module.exports = {
   erpLoginSchema,
+  termQuerySchema,
+  resultsQuerySchema,
+  transactionsQuerySchema,
+  updatesQuerySchema,
+  subjectParamsSchema,
+  billParamsSchema,
 };

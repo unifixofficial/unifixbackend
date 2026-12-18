@@ -13,12 +13,14 @@ function extractErpSessionId(req) {
   return UUID_REGEX.test(trimmed) ? trimmed : null;
 }
 
+function isRefreshRequested(req) {
+  return req.query?.refresh === 'true' || req.query?.refresh === '1';
+}
+
 function handleErpError(res, err) {
   const status = err?.status && Number.isInteger(err.status) ? err.status : 500;
   const code = err?.code || 'ERP_ERROR';
 
-  // Mark all ERP auth/session errors with X-Auth-Scope: erp so the mobile
-  // client never confuses an ERP expiry with UniFiX JWT expiration.
   res.setHeader('X-Auth-Scope', 'erp');
 
   if (status >= 500) {
@@ -38,9 +40,11 @@ function createErpController(service = defaultService) {
   return {
     getStatus: async (req, res) => {
       try {
+        const verifyUpstream = req.query?.verify === 'true' || req.query?.verify === '1';
         const result = await service.getStatus({
           uid: req.user.uid,
           sessionId: extractErpSessionId(req),
+          verifyUpstream,
         });
         return sendSuccess(res, result);
       } catch (err) {
@@ -64,13 +68,166 @@ function createErpController(service = defaultService) {
 
     getAttendance: async (req, res) => {
       try {
-        const refresh = req.query?.refresh === 'true' || req.query?.refresh === '1';
         const data = await service.getAttendance({
           uid: req.user.uid,
           sessionId: extractErpSessionId(req),
-          refresh,
+          refresh: isRefreshRequested(req),
         });
         return sendSuccess(res, { attendance: data });
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    getOverview: async (req, res) => {
+      try {
+        const overview = await service.getOverview({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          refresh: isRefreshRequested(req),
+        });
+        return sendSuccess(res, { overview });
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    getTerms: async (req, res) => {
+      try {
+        const data = await service.getTerms({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          refresh: isRefreshRequested(req),
+        });
+        return sendSuccess(res, data);
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    getSubjects: async (req, res) => {
+      try {
+        const data = await service.getSubjects({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          termId: req.query?.termId,
+          refresh: isRefreshRequested(req),
+        });
+        return sendSuccess(res, data);
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    getSyllabus: async (req, res) => {
+      try {
+        const syllabus = await service.getSyllabus({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          subjectId: req.params.subjectId,
+          refresh: isRefreshRequested(req),
+        });
+        return sendSuccess(res, { syllabus });
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    getResults: async (req, res) => {
+      try {
+        const results = await service.getResults({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          examScheduleId: req.query?.examScheduleId,
+          refresh: isRefreshRequested(req),
+        });
+        return sendSuccess(res, { results });
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    getAssignments: async (req, res) => {
+      try {
+        const data = await service.getAssignments({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          termId: req.query?.termId,
+          refresh: isRefreshRequested(req),
+        });
+        return sendSuccess(res, data);
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    getFees: async (req, res) => {
+      try {
+        const fees = await service.getFees({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          refresh: isRefreshRequested(req),
+        });
+        return sendSuccess(res, { fees });
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    getTransactions: async (req, res) => {
+      try {
+        const data = await service.getTransactions({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          fromDate: req.query?.fromDate,
+          toDate: req.query?.toDate,
+          refresh: isRefreshRequested(req),
+        });
+        return sendSuccess(res, data);
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    getFeeReceiptPdf: async (req, res) => {
+      try {
+        const { buffer, filename } = await service.getFeeReceiptPdf({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          studentBillId: req.params.studentBillId,
+        });
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+        res.setHeader('Content-Length', String(buffer.length));
+        return res.status(200).send(buffer);
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    getUpdates: async (req, res) => {
+      try {
+        const updates = await service.getUpdates({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          month: req.query?.month,
+          year: req.query?.year,
+          refresh: isRefreshRequested(req),
+        });
+        return sendSuccess(res, { updates });
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    getProfile: async (req, res) => {
+      try {
+        const profile = await service.getProfile({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          refresh: isRefreshRequested(req),
+        });
+        return sendSuccess(res, { profile });
       } catch (err) {
         return handleErpError(res, err);
       }

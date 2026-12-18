@@ -9,7 +9,14 @@ const {
 const { ErpClient, ErpClientError } = require('../modules/erp/erpClient');
 const { VcetErpAdapter, decodeJunoText } = require('../modules/erp/vcetErpAdapter');
 const { ErpService } = require('../modules/erp/erpService');
-const { normalizeAttendanceResponse } = require('../modules/erp/erpNormalizer');
+const { ErpCache } = require('../modules/erp/erpCache');
+const {
+  normalizeAttendanceResponse,
+  normalizeResultsResponse,
+  normalizeFeesResponse,
+  normalizeAssignmentsResponse,
+  normalizeProfileResponse,
+} = require('../modules/erp/erpNormalizer');
 
 function createInMemoryRedis() {
   const map = new Map();
@@ -68,14 +75,35 @@ test('erpSessionStore encrypts payloads and enforces cross-student isolation', a
   assert.strictEqual(await store.getActiveSessionIdForUser('student-a'), null);
 });
 
-test('resolveEncryptionKey fails closed in production when unset', () => {
-  assert.throws(() => resolveEncryptionKey('', true), (err) => err.code === 'ERP_CONFIG_ERROR');
-  const devKey = resolveEncryptionKey('', false);
+test('resolveEncryptionKey fails closed in production when unset and stays stable across restarts with JWT fallback', async () => {
+  assert.throws(() => resolveEncryptionKey('', true, ''), (err) => err.code === 'ERP_CONFIG_ERROR');
+  const devKey = resolveEncryptionKey('', false, '');
   assert.strictEqual(devKey.length, 32);
 
   const encrypted = encryptPayload({ test: true }, devKey);
   const decrypted = decryptPayload(encrypted, devKey);
   assert.strictEqual(decrypted.test, true);
+
+  // Simulate two backend process restarts sharing the same JWT_ACCESS_SECRET
+  // when ERP_SESSION_ENCRYPTION_KEY is unset.
+  const sharedRedis = createInMemoryRedis();
+  const storeInstance1 = new ErpSessionStore({
+    redis: sharedRedis,
+    encryptionKey: '',
+    fallbackSecret: 'shared-jwt-secret-across-restarts',
+    isProduction: true,
+  });
+  const { sessionId } = await storeInstance1.createSession('u1', { cookies: { JSESSIONID: 'LIVE1' } });
+
+  const storeInstance2 = new ErpSessionStore({
+    redis: sharedRedis,
+    encryptionKey: '',
+    fallbackSecret: 'shared-jwt-secret-across-restarts',
+    isProduction: true,
+  });
+  const restored = await storeInstance2.getSession('u1', sessionId);
+  assert.ok(restored);
+  assert.strictEqual(restored.upstream.cookies.JSESSIONID, 'LIVE1');
 });
 
 test('erpService stays disabled by default and ErpClient refuses guessed endpoints', async () => {
@@ -352,4 +380,173 @@ test('VcetErpAdapter rejects invalid credentials, non-students, and expired sess
   );
 
   assert.strictEqual(decodeJunoText('AI &amp; ML 100%'), 'AI & ML 100%');
+});
+
+test('ErpCache deduplicates concurrent calls, caches encrypted values, and invalidates per user', async () => {
+  const redis = createInMemoryRedis();
+  const cache = new ErpCache({ redis, isProduction: false });
+  let loadCount = 0;
+
+  const loader = async () => {
+    loadCount += 1;
+    await new Promise((r) => setTimeout(r, 15));
+    return { val: `data-${loadCount}` };
+  };
+
+  const [r1, r2] = await Promise.all([
+    cache.getOrLoad({ uid: 'u1', sessionId: 's1', resourceKey: 'overview', ttlSeconds: 60, loader }),
+    cache.getOrLoad({ uid: 'u1', sessionId: 's1', resourceKey: 'overview', ttlSeconds: 60, loader }),
+  ]);
+  assert.strictEqual(loadCount, 1);
+  assert.deepStrictEqual(r1.data, { val: 'data-1' });
+  assert.deepStrictEqual(r2.data, { val: 'data-1' });
+
+  const r3 = await cache.getOrLoad({ uid: 'u1', sessionId: 's1', resourceKey: 'overview', ttlSeconds: 60, loader });
+  assert.strictEqual(loadCount, 1);
+  assert.strictEqual(r3.cached, true);
+
+  // Invalidate u1 only and ensure u1 reloads while u2 remains isolated
+  await cache.invalidateUser('u1');
+  const r4 = await cache.getOrLoad({ uid: 'u1', sessionId: 's1', resourceKey: 'overview', ttlSeconds: 60, loader });
+  assert.strictEqual(loadCount, 2);
+  assert.strictEqual(r4.cached, false);
+});
+
+test('ErpService enforces student ownership on fee receipt PDFs', async () => {
+  const redis = createInMemoryRedis();
+  const store = new ErpSessionStore({ redis, isProduction: false });
+
+  const mockAdapter = {
+    async authenticate() {
+      return { upstreamSession: { cookies: { JSESSIONID: 'S1' } } };
+    },
+    async fetchFees() {
+      return {
+        feeProfile: { studentname: 'Student One' },
+        structures: [{ feeItemId: 1, studentFeeInvoiceId: 'inv-1', StudentPayable: 1000, StudentPaid: 1000 }],
+        fines: [],
+        bills: [{ studentBillId: 'bill-owned-1', billNo: 'B1', amount: 1000 }],
+      };
+    },
+    async fetchReceiptPdf({ studentBillId }) {
+      return { buffer: Buffer.from(`PDF-${studentBillId}`), filename: 'rcpt.pdf' };
+    },
+  };
+
+  const service = new ErpService({
+    sessionStore: store,
+    client: new ErpClient({ adapter: mockAdapter }),
+    isEnabledFn: () => true,
+  });
+
+  const { erpSessionId } = await service.login({ uid: 'u1', loginId: 's1', password: 'pw' });
+
+  const ownPdf = await service.getFeeReceiptPdf({
+    uid: 'u1',
+    sessionId: erpSessionId,
+    studentBillId: 'bill-owned-1',
+  });
+  assert.ok(ownPdf.buffer.toString().includes('bill-owned-1'));
+
+  await assert.rejects(
+    () => service.getFeeReceiptPdf({ uid: 'u1', sessionId: erpSessionId, studentBillId: 'bill-other-999' }),
+    (err) => err.code === 'ERP_RECEIPT_NOT_FOUND' && err.status === 404
+  );
+});
+
+test('New ERP normalizers handle results, assignments, fees, and profiles cleanly', () => {
+  const resNorm = normalizeResultsResponse({
+    schedules: [{ examScheduleId: '1', ExamName: 'NOV-2026', semesterName: 'V' }],
+    subjects: [{ subjectCode: 'CS1', subjectName: 'SE', InternalMarks: '36', int: '40', ExternalMarks: '45', ext: '60', internalExternalTotal: '81', Grade: 'A+', Pointer: '9', sgpa: '8.08', cgpa: '7.91', status: 'PASS' }],
+  });
+  assert.strictEqual(resNorm.summary.sgpa, 8.08);
+  assert.strictEqual(resNorm.subjects[0].grade, 'A+');
+
+  const assignNorm = normalizeAssignmentsResponse({
+    assignments: [
+      { docId: '1', subjectName: 'SE', assessmentName: 'Task 1', submissionDate: '0' },
+      { docId: '2', subjectName: 'SE', assessmentName: 'Task 2', submissionDate: '2026-08-01' },
+    ],
+  });
+  assert.strictEqual(assignNorm.pendingCount, 1);
+  assert.strictEqual(assignNorm.submittedCount, 1);
+
+  const feeNorm = normalizeFeesResponse({
+    structures: [{ feeItemId: 1, StudentPayable: 5000, StudentPaid: 3000 }],
+    bills: [{ studentBillId: 'b1', billNo: 'R1', amount: 3000 }],
+  });
+  assert.strictEqual(feeNorm.totals.due, 2000);
+  assert.strictEqual(feeNorm.receipts.length, 1);
+
+  const profNorm = normalizeProfileResponse({
+    personal: { firstName: 'A', lastName: 'B', rollNo: 'R1' },
+    qualification: { degreeName: 'COMP', currSem: '5' },
+  });
+  assert.strictEqual(profNorm.name, 'A B');
+  assert.strictEqual(profNorm.semester, 'Sem 5');
+});
+
+test('ERP modules reuse shared Redis client and never call createRedisConnection', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const erpDir = path.join(__dirname, '..', 'modules', 'erp');
+  for (const file of fs.readdirSync(erpDir)) {
+    const content = fs.readFileSync(path.join(erpDir, file), 'utf8');
+    assert.strictEqual(content.includes('createRedisConnection'), false, `${file} must not create new Redis connections`);
+    assert.strictEqual(/new\s+Redis\s*\(/i.test(content), false, `${file} must not instantiate Redis directly`);
+  }
+});
+
+test('ErpService.getStatus restores sessions, preserves on network outage, and clears only on true expiry', async () => {
+  const redis = createInMemoryRedis();
+  const store = new ErpSessionStore({ redis, encryptionKey: '', fallbackSecret: 'jwt-s', isProduction: false });
+  let mode = 'alive';
+
+  const mockAdapter = {
+    async authenticate() {
+      return { upstreamSession: { cookies: { JSESSIONID: 'ALIVE1' } } };
+    },
+    async keepAliveSession({ upstreamSession }) {
+      if (mode === 'outage') {
+        throw new ErpClientError('Network timeout', { status: 504, code: 'ERP_UPSTREAM_TIMEOUT' });
+      }
+      if (mode === 'expired') {
+        throw new ErpClientError('Session expired', { status: 401, code: 'ERP_SESSION_EXPIRED' });
+      }
+      return {
+        active: true,
+        remainingMs: 1800000,
+        ttlSeconds: 1800,
+        updatedUpstreamSession: upstreamSession,
+      };
+    },
+  };
+
+  const service = new ErpService({
+    sessionStore: store,
+    client: new ErpClient({ adapter: mockAdapter }),
+    isEnabledFn: () => true,
+  });
+
+  const { erpSessionId } = await service.login({ uid: 'u1', loginId: 's1', password: 'pw' });
+
+  // 1. Missing client sessionId restores by uid
+  const restored = await service.getStatus({ uid: 'u1', sessionId: null, verifyUpstream: true });
+  assert.strictEqual(restored.connected, true);
+  assert.strictEqual(restored.erpSessionId, erpSessionId);
+  assert.strictEqual(restored.upstreamReachable, true);
+
+  // 2. Temporary upstream timeout preserves session in Redis
+  mode = 'outage';
+  const duringOutage = await service.getStatus({ uid: 'u1', sessionId: erpSessionId, verifyUpstream: true });
+  assert.strictEqual(duringOutage.connected, true);
+  assert.strictEqual(duringOutage.upstreamReachable, false);
+  assert.ok(await store.getSession('u1', erpSessionId));
+
+  // 3. Confirmed upstream expiry clears Redis session
+  mode = 'expired';
+  const afterExpiry = await service.getStatus({ uid: 'u1', sessionId: erpSessionId, verifyUpstream: true });
+  assert.strictEqual(afterExpiry.connected, false);
+  assert.strictEqual(afterExpiry.reason, 'ERP_SESSION_EXPIRED');
+  assert.strictEqual(await store.getSession('u1', erpSessionId), null);
 });

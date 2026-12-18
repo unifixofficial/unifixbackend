@@ -6,13 +6,27 @@ const DEFAULT_TTL_SECONDS = 1800; // 30 minutes
 
 const EPHEMERAL_FALLBACK_KEY = crypto.randomBytes(32);
 
-function resolveEncryptionKey(explicitKey, isProduction = process.env.NODE_ENV === 'production') {
+function resolveEncryptionKey(
+  explicitKey,
+  isProduction = process.env.NODE_ENV === 'production',
+  fallbackSecret = process.env.JWT_ACCESS_SECRET
+) {
   if (explicitKey && typeof explicitKey === 'string' && explicitKey.trim().length > 0) {
     const trimmed = explicitKey.trim();
     if (/^[0-9a-fA-F]{64}$/.test(trimmed)) {
       return Buffer.from(trimmed, 'hex');
     }
     return crypto.createHash('sha256').update(trimmed).digest();
+  }
+
+  // Derive a deterministic, domain-separated key from JWT_ACCESS_SECRET so
+  // backend restarts do not invalidate live Redis ERP sessions when
+  // ERP_SESSION_ENCRYPTION_KEY is not explicitly provided.
+  if (fallbackSecret && typeof fallbackSecret === 'string' && fallbackSecret.trim().length > 0) {
+    return crypto
+      .createHmac('sha256', fallbackSecret.trim())
+      .update('unifix-erp-session-key-v1')
+      .digest();
   }
 
   if (isProduction) {
@@ -66,11 +80,37 @@ class ErpSessionStore {
     this.redis = options.redis || require('../../config/redis');
     this.ttlSeconds = options.ttlSeconds || DEFAULT_TTL_SECONDS;
     this.explicitKey = options.encryptionKey ?? process.env.ERP_SESSION_ENCRYPTION_KEY;
+    this.fallbackSecret = options.fallbackSecret ?? process.env.JWT_ACCESS_SECRET;
     this.isProduction = options.isProduction ?? process.env.NODE_ENV === 'production';
+    this._cachedKey = null;
   }
 
   _getKey() {
-    return resolveEncryptionKey(this.explicitKey, this.isProduction);
+    if (!this._cachedKey) {
+      this._cachedKey = resolveEncryptionKey(this.explicitKey, this.isProduction, this.fallbackSecret);
+    }
+    return this._cachedKey;
+  }
+
+  async _writeBatch(ops) {
+    if (typeof this.redis.pipeline === 'function') {
+      const pipe = this.redis.pipeline();
+      for (const op of ops) {
+        pipe[op.cmd](...op.args);
+      }
+      await pipe.exec();
+      return;
+    }
+    await Promise.all(ops.map((op) => this.redis[op.cmd](...op.args)));
+  }
+
+  _isSameUpstream(a, b) {
+    if (a === b) return true;
+    try {
+      return JSON.stringify(a) === JSON.stringify(b);
+    } catch {
+      return false;
+    }
   }
 
   _sessKey(sessionId) {
@@ -81,12 +121,24 @@ class ErpSessionStore {
     return `${USER_SESSION_PREFIX}${uid}`;
   }
 
-  async createSession(uid, upstreamSession) {
+  _resolveTtl(ttlOverrideSeconds) {
+    if (
+      typeof ttlOverrideSeconds === 'number' &&
+      Number.isFinite(ttlOverrideSeconds) &&
+      ttlOverrideSeconds >= 60
+    ) {
+      return Math.min(Math.round(ttlOverrideSeconds), 86400);
+    }
+    return this.ttlSeconds;
+  }
+
+  async createSession(uid, upstreamSession, ttlOverrideSeconds) {
     if (!uid) throw new Error('Student uid is required for ERP session isolation');
 
     const key = this._getKey();
     const sessionId = crypto.randomUUID();
     const now = Date.now();
+    const effectiveTtl = this._resolveTtl(ttlOverrideSeconds);
 
     // Replace any prior ERP session held by the same UniFiX user so stale
     // sessions do not accumulate.
@@ -103,12 +155,14 @@ class ErpSessionStore {
     };
 
     const ciphertext = encryptPayload(record, key);
-    await this.redis.set(this._sessKey(sessionId), ciphertext, 'EX', this.ttlSeconds);
-    await this.redis.set(this._userKey(uid), sessionId, 'EX', this.ttlSeconds);
+    await this._writeBatch([
+      { cmd: 'set', args: [this._sessKey(sessionId), ciphertext, 'EX', effectiveTtl] },
+      { cmd: 'set', args: [this._userKey(uid), sessionId, 'EX', effectiveTtl] },
+    ]);
 
     return {
       sessionId,
-      expiresAt: new Date(now + this.ttlSeconds * 1000).toISOString(),
+      expiresAt: new Date(now + effectiveTtl * 1000).toISOString(),
     };
   }
 
@@ -143,19 +197,42 @@ class ErpSessionStore {
     return sessionId;
   }
 
-  async touchSession(uid, sessionId, updatedUpstream) {
-    const existing = await this.getSession(uid, sessionId);
+  async touchSession(uid, sessionId, updatedUpstream, ttlOverrideSeconds, existingRecord = null) {
+    const existing = existingRecord || (await this.getSession(uid, sessionId));
     if (!existing) return null;
 
-    const key = this._getKey();
+    const nextUpstream = updatedUpstream !== undefined ? updatedUpstream : existing.upstream;
+    const now = Date.now();
+    const upstreamUnchanged = this._isSameUpstream(existing.upstream, nextUpstream);
+
+    // Avoid redundant Redis writes on rapid consecutive reads (< 60s) when session state didn't change.
+    if (upstreamUnchanged && !ttlOverrideSeconds && now - (existing.lastAccessedAt || 0) < 60000) {
+      return existing;
+    }
+
+    const effectiveTtl = this._resolveTtl(ttlOverrideSeconds);
     const updated = {
       ...existing,
-      upstream: updatedUpstream !== undefined ? updatedUpstream : existing.upstream,
-      lastAccessedAt: Date.now(),
+      upstream: nextUpstream,
+      lastAccessedAt: now,
     };
+
+    const sessKey = this._sessKey(sessionId);
+    const userKey = this._userKey(uid);
+    if (upstreamUnchanged && typeof this.redis.expire === 'function') {
+      await this._writeBatch([
+        { cmd: 'expire', args: [sessKey, effectiveTtl] },
+        { cmd: 'expire', args: [userKey, effectiveTtl] },
+      ]);
+      return updated;
+    }
+
+    const key = this._getKey();
     const ciphertext = encryptPayload(updated, key);
-    await this.redis.set(this._sessKey(sessionId), ciphertext, 'EX', this.ttlSeconds);
-    await this.redis.set(this._userKey(uid), sessionId, 'EX', this.ttlSeconds);
+    await this._writeBatch([
+      { cmd: 'set', args: [sessKey, ciphertext, 'EX', effectiveTtl] },
+      { cmd: 'set', args: [userKey, sessionId, 'EX', effectiveTtl] },
+    ]);
     return updated;
   }
 

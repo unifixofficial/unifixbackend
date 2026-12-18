@@ -1,11 +1,5 @@
 /**
  * Read-only VCET ERP client interface.
- *
- * IMPORTANT: No guessed endpoints, fake login responses, or hardcoded attendance
- * data are permitted here. Concrete HTTP calls to `erp.vcet.edu.in` must only
- * be implemented once live portal inspection or official JUNO/VCET API
- * documentation confirms the exact authentication flow, session mechanism,
- * and attendance endpoints.
  */
 
 class ErpClientError extends Error {
@@ -39,26 +33,65 @@ class ErpClient {
     return this.adapter;
   }
 
-  /**
-   * Authenticates a VCET student against the official ERP portal.
-   * Must never persist or log the submitted password.
-   */
   async authenticate({ loginId, password }) {
-    const adapter = this._requireAdapter();
-    return adapter.authenticate({ baseUrl: this.baseUrl, loginId, password });
+    return this._requireAdapter().authenticate({ baseUrl: this.baseUrl, loginId, password });
   }
 
-  /**
-   * Fetches read-only student profile & attendance using an existing ERP session.
-   */
   async fetchAttendance({ upstreamSession, refresh = false }) {
-    const adapter = this._requireAdapter();
-    return adapter.fetchAttendance({ baseUrl: this.baseUrl, upstreamSession, refresh });
+    return this._requireAdapter().fetchAttendance({ baseUrl: this.baseUrl, upstreamSession, refresh });
   }
 
-  /**
-   * Best-effort upstream ERP logout (read-only session termination).
-   */
+  async fetchOverview({ upstreamSession }) {
+    return this._requireAdapter().fetchOverview({ baseUrl: this.baseUrl, upstreamSession });
+  }
+
+  async fetchTerms({ upstreamSession }) {
+    return this._requireAdapter().fetchTerms({ baseUrl: this.baseUrl, upstreamSession });
+  }
+
+  async fetchSubjects({ upstreamSession, termId }) {
+    return this._requireAdapter().fetchSubjects({ baseUrl: this.baseUrl, upstreamSession, termId });
+  }
+
+  async fetchSyllabus({ upstreamSession, subjectId }) {
+    return this._requireAdapter().fetchSyllabus({ baseUrl: this.baseUrl, upstreamSession, subjectId });
+  }
+
+  async fetchResults({ upstreamSession, examScheduleId }) {
+    return this._requireAdapter().fetchResults({ baseUrl: this.baseUrl, upstreamSession, examScheduleId });
+  }
+
+  async fetchAssignments({ upstreamSession, termId }) {
+    return this._requireAdapter().fetchAssignments({ baseUrl: this.baseUrl, upstreamSession, termId });
+  }
+
+  async fetchFees({ upstreamSession }) {
+    return this._requireAdapter().fetchFees({ baseUrl: this.baseUrl, upstreamSession });
+  }
+
+  async fetchTransactions({ upstreamSession, fromDate, toDate }) {
+    return this._requireAdapter().fetchTransactions({ baseUrl: this.baseUrl, upstreamSession, fromDate, toDate });
+  }
+
+  async fetchReceiptPdf({ upstreamSession, studentBillId }) {
+    return this._requireAdapter().fetchReceiptPdf({ baseUrl: this.baseUrl, upstreamSession, studentBillId });
+  }
+
+  async fetchUpdates({ upstreamSession, month, year }) {
+    return this._requireAdapter().fetchUpdates({ baseUrl: this.baseUrl, upstreamSession, month, year });
+  }
+
+  async fetchFullProfile({ upstreamSession }) {
+    return this._requireAdapter().fetchFullProfile({ baseUrl: this.baseUrl, upstreamSession });
+  }
+
+  async keepAliveSession({ upstreamSession }) {
+    if (!this.adapter || typeof this.adapter.keepAliveSession !== 'function') {
+      return { active: true, remainingMs: 1800000, ttlSeconds: 1800, updatedUpstreamSession: upstreamSession };
+    }
+    return this.adapter.keepAliveSession({ baseUrl: this.baseUrl, upstreamSession });
+  }
+
   async logoutUpstream({ upstreamSession }) {
     if (!this.adapter || typeof this.adapter.logoutUpstream !== 'function') {
       return;
