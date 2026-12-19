@@ -79,6 +79,21 @@ function createErpController(service = defaultService) {
       }
     },
 
+    getSubjectAttendanceLogs: async (req, res) => {
+      try {
+        const logs = await service.getSubjectAttendanceLogs({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          subjectCode: req.params.subjectCode,
+          termId: req.query?.termId,
+          refresh: isRefreshRequested(req),
+        });
+        return sendSuccess(res, { logs });
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
     getOverview: async (req, res) => {
       try {
         const overview = await service.getOverview({

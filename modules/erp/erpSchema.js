@@ -39,6 +39,10 @@ const subjectParamsSchema = Joi.object({
   subjectId: Joi.string().trim().pattern(/^[0-9a-zA-Z_-]{1,32}$/).required(),
 });
 
+const attendanceLogsParamsSchema = Joi.object({
+  subjectCode: Joi.string().trim().pattern(/^[0-9a-zA-Z_-]{1,32}$/).required(),
+});
+
 const billParamsSchema = Joi.object({
   studentBillId: Joi.string().trim().pattern(/^[0-9a-fA-F_-]{8,64}$/).required(),
 });
@@ -50,5 +54,6 @@ module.exports = {
   transactionsQuerySchema,
   updatesQuerySchema,
   subjectParamsSchema,
+  attendanceLogsParamsSchema,
   billParamsSchema,
 };

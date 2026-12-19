@@ -41,6 +41,15 @@ class ErpClient {
     return this._requireAdapter().fetchAttendance({ baseUrl: this.baseUrl, upstreamSession, refresh });
   }
 
+  async fetchSubjectAttendanceLogs({ upstreamSession, subjectCode, termId }) {
+    return this._requireAdapter().fetchSubjectAttendanceLogs({
+      baseUrl: this.baseUrl,
+      upstreamSession,
+      subjectCode,
+      termId,
+    });
+  }
+
   async fetchOverview({ upstreamSession }) {
     return this._requireAdapter().fetchOverview({ baseUrl: this.baseUrl, upstreamSession });
   }

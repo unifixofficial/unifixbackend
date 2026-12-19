@@ -74,6 +74,25 @@ function formatJunoCalendarDate(date) {
   return `${m} ${d},${y}`;
 }
 
+function parseJunoAttendanceDateKey(raw) {
+  if (!raw) return null;
+  const text = String(raw).trim();
+  const months = {
+    jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
+    jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
+  };
+  const m = text.match(/^([A-Za-z]{3})\s+(\d{1,2}),\s*(\d{4})$/);
+  if (m) {
+    const mm = months[m[1].toLowerCase()];
+    if (mm) return `${m[3]}-${mm}-${String(m[2]).padStart(2, '0')}`;
+  }
+  const parsed = new Date(text);
+  if (!isNaN(parsed.getTime())) {
+    return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
+  }
+  return null;
+}
+
 /**
  * Read-only VCET JUNO Campus ERP adapter (`https://erp.vcet.edu.in`).
  * Uses Spring Security form authentication (`POST /j_spring_security_check`)
@@ -505,6 +524,142 @@ class VcetErpAdapter {
         cookies: jar.toObject(),
         welcomeName: upstreamSession.welcomeName || student.name,
         cachedProfile: student,
+        cachedTerms: termsArr,
+        isNewCourseType,
+      },
+    };
+  }
+
+  async fetchSubjectAttendanceLogs({ baseUrl, upstreamSession, subjectCode, termId }) {
+    const jar = this._requireJar(upstreamSession);
+    const { terms: termsArr, isNewCourseType } = await this._initCourseFileTerms(
+      baseUrl,
+      jar,
+      upstreamSession
+    );
+    const selectedTerm =
+      (termId ? termsArr.find((t) => String(t.semesterId) === String(termId)) : null) ||
+      termsArr.find((t) => t.terms2Status === true) ||
+      termsArr[termsArr.length - 1];
+
+    if (!selectedTerm) {
+      throw new ErpClientError('Selected academic term was not found for this student.', {
+        status: 404,
+        code: 'ERP_TERM_NOT_FOUND',
+      });
+    }
+
+    const query = new URLSearchParams({
+      termId: String(selectedTerm.semesterId ?? ''),
+      refreshData: '0',
+      subjectwisestudentids: String(selectedTerm.subjectwiseStudentIds ?? ''),
+      subejctwiseBatchIds: String(selectedTerm.subejctwiseBatchIds ?? ''),
+      batchsemestercapacity: String(selectedTerm.batchsemesterCapacity ?? ''),
+    });
+
+    const rawList =
+      (await this._fetchAuthedJson(
+        baseUrl,
+        `/stu_getSubjectOnChangeWithSemId1.json?${query.toString()}`,
+        jar
+      )) || [];
+
+    const normalizedTarget = String(subjectCode || '').trim().toUpperCase();
+    const matchedSubject = (Array.isArray(rawList) ? rawList : []).find(
+      (s) =>
+        s &&
+        String(s.subjectCode || '').trim().toUpperCase() === normalizedTarget &&
+        s.encoSubjectwiseStudentId
+    );
+
+    if (!matchedSubject) {
+      throw new ErpClientError('Subject attendance records were not found for your account.', {
+        status: 404,
+        code: 'ERP_SUBJECT_NOT_FOUND',
+      });
+    }
+
+    const rawRows = await this._fetchAuthedJson(
+      baseUrl,
+      `/stu_getSubjectWiseStudentAttendanceCoursceFile.json?subjectWiseStudentID=${encodeURIComponent(
+        String(matchedSubject.encoSubjectwiseStudentId)
+      )}`,
+      jar
+    );
+
+    const rows = Array.isArray(rawRows) ? rawRows : [];
+    const fallbackFaculty = decodeJunoText(matchedSubject.facultName || '');
+    const dailyLogs = {};
+    let totalPresent = 0;
+    let totalAbsent = 0;
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const r = rows[i];
+      const dateKey = parseJunoAttendanceDateKey(r?.Date);
+      if (!dateKey) continue;
+
+      const rawStatus = String(r?.presenty || '').trim().toUpperCase();
+      const status = rawStatus === 'P' ? 'present' : rawStatus === 'A' ? 'absent' : null;
+      if (!status) continue;
+
+      if (status === 'present') totalPresent += 1;
+      else totalAbsent += 1;
+
+      const stime = decodeJunoText(r?.stime || '');
+      const etime = decodeJunoText(r?.etime || '');
+      const time = stime && etime ? `${stime} – ${etime}` : stime || etime || null;
+      const faculty = decodeJunoText(r?.employeeName || '') || fallbackFaculty || null;
+      const type = decodeJunoText(r?.paperType || '') || null;
+      const sessionNo = decodeJunoText(r?.sessionNo || '') || null;
+      const remark = decodeJunoText(r?.absentRemark || '') || null;
+
+      if (!dailyLogs[dateKey]) dailyLogs[dateKey] = [];
+      dailyLogs[dateKey].push({
+        id: String(r?.studentAttendanceId || `${dateKey}-${i}`),
+        date: dateKey,
+        status,
+        time,
+        type,
+        sessionNo,
+        faculty,
+        remark,
+        subjectCode: decodeJunoText(matchedSubject.subjectCode || ''),
+        subjectName: decodeJunoText(matchedSubject.subject || ''),
+        _sortTime: stime,
+      });
+    }
+
+    const toMinutes = (t) => {
+      if (!t) return Number.MAX_SAFE_INTEGER;
+      const m = String(t).match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+      if (!m) return Number.MAX_SAFE_INTEGER;
+      let hh = Number(m[1]);
+      const mm = Number(m[2]);
+      const ampm = (m[3] || '').toUpperCase();
+      if (ampm === 'PM' && hh < 12) hh += 12;
+      if (ampm === 'AM' && hh === 12) hh = 0;
+      return hh * 60 + mm;
+    };
+
+    for (const key of Object.keys(dailyLogs)) {
+      dailyLogs[key].sort((a, b) => toMinutes(a._sortTime) - toMinutes(b._sortTime));
+      for (const rec of dailyLogs[key]) delete rec._sortTime;
+    }
+
+    return {
+      termId: String(selectedTerm.semesterId ?? ''),
+      termName: decodeJunoText(selectedTerm.terms2Name || ''),
+      semesterStartDate: selectedTerm.teachingStartDate || null,
+      semesterEndDate: selectedTerm.teachingEndDate || null,
+      subjectCode: decodeJunoText(matchedSubject.subjectCode || ''),
+      subjectName: decodeJunoText(matchedSubject.subject || ''),
+      totalPresent,
+      totalAbsent,
+      totalConducted: totalPresent + totalAbsent,
+      dailyLogs,
+      updatedUpstreamSession: {
+        ...upstreamSession,
+        cookies: jar.toObject(),
         cachedTerms: termsArr,
         isNewCourseType,
       },

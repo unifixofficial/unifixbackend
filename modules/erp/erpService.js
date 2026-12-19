@@ -3,6 +3,7 @@ const { ErpSessionStore } = require('./erpSessionStore');
 const { ErpCache } = require('./erpCache');
 const {
   normalizeAttendanceResponse,
+  normalizeSubjectAttendanceLogsResponse,
   normalizeTermsResponse,
   normalizeSubjectsResponse,
   normalizeSyllabusResponse,
@@ -223,6 +224,24 @@ class ErpService {
       refresh,
       fetcher: (upstreamSession) => this.client.fetchAttendance({ upstreamSession, refresh }),
       normalizer: (raw) => normalizeAttendanceResponse(raw),
+    });
+  }
+
+  async getSubjectAttendanceLogs({ uid, sessionId, subjectCode, termId, refresh = false }) {
+    const normalizedCode = String(subjectCode || '').trim().toUpperCase();
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: `attendance_logs:${termId || 'current'}:${normalizedCode}`,
+      ttlSeconds: 300,
+      refresh,
+      fetcher: (upstreamSession) =>
+        this.client.fetchSubjectAttendanceLogs({
+          upstreamSession,
+          subjectCode: normalizedCode,
+          termId,
+        }),
+      normalizer: (raw) => normalizeSubjectAttendanceLogsResponse(raw),
     });
   }
 

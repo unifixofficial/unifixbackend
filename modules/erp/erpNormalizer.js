@@ -442,8 +442,49 @@ function normalizeOverviewResponse(raw = {}, syncedAt = new Date().toISOString()
   };
 }
 
+function normalizeSubjectAttendanceLogsResponse(raw = {}, syncedAt = new Date().toISOString()) {
+  const dailyLogs = {};
+  const rawLogs = raw.dailyLogs && typeof raw.dailyLogs === 'object' ? raw.dailyLogs : {};
+
+  for (const [dateKey, records] of Object.entries(rawLogs)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || !Array.isArray(records)) continue;
+    const normalized = records
+      .filter((r) => r && (r.status === 'present' || r.status === 'absent'))
+      .map((r, idx) => ({
+        id: String(r.id || `${dateKey}-${idx}`),
+        date: dateKey,
+        status: r.status,
+        time: toCleanString(r.time),
+        type: toCleanString(r.type),
+        sessionNo: toCleanString(r.sessionNo),
+        faculty: toCleanString(r.faculty),
+        remark: toCleanString(r.remark),
+        subjectCode: toCleanString(r.subjectCode),
+        subjectName: toCleanString(r.subjectName),
+      }));
+    if (normalized.length > 0) {
+      dailyLogs[dateKey] = normalized;
+    }
+  }
+
+  return {
+    termId: toCleanString(raw.termId, ''),
+    termName: toCleanString(raw.termName, ''),
+    semesterStartDate: toCleanString(raw.semesterStartDate),
+    semesterEndDate: toCleanString(raw.semesterEndDate),
+    subjectCode: toCleanString(raw.subjectCode, ''),
+    subjectName: toCleanString(raw.subjectName, ''),
+    totalPresent: toSafeNumber(raw.totalPresent),
+    totalAbsent: toSafeNumber(raw.totalAbsent),
+    totalConducted: toSafeNumber(raw.totalConducted),
+    dailyLogs,
+    lastSyncedAt: syncedAt,
+  };
+}
+
 module.exports = {
   normalizeAttendanceResponse,
+  normalizeSubjectAttendanceLogsResponse,
   normalizeSubject,
   computePercentage,
   normalizeTermsResponse,

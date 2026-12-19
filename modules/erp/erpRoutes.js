@@ -12,6 +12,7 @@ const {
   transactionsQuerySchema,
   updatesQuerySchema,
   subjectParamsSchema,
+  attendanceLogsParamsSchema,
   billParamsSchema,
 } = require('./erpSchema');
 const erpController = require('./erpController');
@@ -42,6 +43,13 @@ router.post('/auth/logout', erpLimiter, erpController.logout);
 router.get('/overview', erpLimiter, erpController.getOverview);
 router.get('/terms', erpLimiter, erpController.getTerms);
 router.get('/attendance', erpLimiter, erpController.getAttendance);
+router.get(
+  '/attendance/logs/:subjectCode',
+  erpLimiter,
+  validateParams(attendanceLogsParamsSchema),
+  validateQuery(termQuerySchema),
+  erpController.getSubjectAttendanceLogs
+);
 router.get('/subjects', erpLimiter, validateQuery(termQuerySchema), erpController.getSubjects);
 router.get('/syllabus/:subjectId', erpLimiter, validateParams(subjectParamsSchema), erpController.getSyllabus);
 router.get('/results', erpLimiter, validateQuery(resultsQuerySchema), erpController.getResults);
