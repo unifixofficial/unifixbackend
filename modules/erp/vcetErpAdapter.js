@@ -847,10 +847,13 @@ class VcetErpAdapter {
   }
 
   async fetchResults({ baseUrl, upstreamSession, examScheduleId }) {
+    const { compareExamSchedulesDesc } = require('./erpNormalizer');
     const jar = this._requireJar(upstreamSession);
     const schedules =
       (await this._fetchAuthedJson(baseUrl, '/stu_getExamScheduleStudentSide.json', jar)) || [];
-    const scheduleList = Array.isArray(schedules) ? schedules : [];
+    const scheduleList = (Array.isArray(schedules) ? [...schedules] : []).sort(
+      compareExamSchedulesDesc
+    );
 
     if (scheduleList.length === 0) {
       return {
@@ -863,11 +866,6 @@ class VcetErpAdapter {
       };
     }
 
-    const selected =
-      (examScheduleId
-        ? scheduleList.find((s) => String(s.examScheduleId) === String(examScheduleId))
-        : null) || scheduleList[0];
-
     const allPayloads = await Promise.all(
       scheduleList.slice(0, 8).map(async (sc) => {
         const res = await this._fetchResultForSchedule(baseUrl, jar, sc).catch(() => null);
@@ -875,9 +873,17 @@ class VcetErpAdapter {
       })
     );
 
-    const selectedEntry = allPayloads.find(
-      (entry) => String(entry.sc.examScheduleId) === String(selected.examScheduleId)
-    );
+    const selectedEntry =
+      (examScheduleId
+        ? allPayloads.find((entry) => String(entry.sc.examScheduleId) === String(examScheduleId))
+        : allPayloads.find(
+            (entry) =>
+              (Array.isArray(entry.res) && entry.res.length > 0) ||
+              Boolean(entry.res && !Array.isArray(entry.res) && entry.res.msg)
+          )) ||
+      allPayloads[0];
+
+    const selected = selectedEntry?.sc || scheduleList[0];
     const selectedRaw = selectedEntry?.res;
     const isHeld = Boolean(selectedRaw && !Array.isArray(selectedRaw) && selectedRaw.msg);
     const subjects = Array.isArray(selectedRaw) ? selectedRaw : [];
@@ -1713,6 +1719,66 @@ class VcetErpAdapter {
       lectures,
       updatedUpstreamSession: { ...upstreamSession, cookies: jar.toObject() },
     };
+  }
+
+  async _fetchAuthorPhotoDataUrl(baseUrl, jar, userId) {
+    if (!userId) return null;
+    const res = await this._fetch(
+      `${baseUrl}/getProfileImageByUserId.json?userId=${encodeURIComponent(String(userId))}`,
+      { method: 'GET', headers: { Accept: 'image/*' } },
+      jar
+    ).catch(() => null);
+    if (!res || !res.ok || isLoginRedirect(res, baseUrl)) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 16 || buf.length > 512 * 1024) return null;
+    let mimeType = null;
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) mimeType = 'image/jpeg';
+    else if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) mimeType = 'image/png';
+    else if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) mimeType = 'image/gif';
+    if (!mimeType) return null;
+    return `data:${mimeType};base64,${buf.toString('base64')}`;
+  }
+
+  async fetchBulletinBoard({ baseUrl, upstreamSession, limit = 30, offset = 0 }) {
+    const jar = this._requireJar(upstreamSession);
+    const safeLimit = Math.min(Math.max(Number(limit) || 30, 1), 100);
+    const safeOffset = Math.max(Number(offset) || 0, 0);
+
+    const rawPosts = await this._fetchAuthedJson(
+      baseUrl,
+      `/stu_getAlumniPost.json?limit=${safeLimit}&offset=${safeOffset}`,
+      jar
+    );
+    const posts = Array.isArray(rawPosts) ? rawPosts : [];
+
+    // Fetch each unique author's profile photo once in parallel.
+    const uniqueUserIds = [...new Set(posts.map((p) => String(p?.userId || p?.id || '')).filter(Boolean))];
+    const authorPhotos = {};
+    await Promise.all(
+      uniqueUserIds.map(async (uid) => {
+        const dataUrl = await this._fetchAuthorPhotoDataUrl(baseUrl, jar, uid);
+        if (dataUrl) authorPhotos[uid] = dataUrl;
+      })
+    );
+
+    return {
+      posts,
+      authorPhotos,
+      limit: safeLimit,
+      offset: safeOffset,
+      updatedUpstreamSession: { ...upstreamSession, cookies: jar.toObject() },
+    };
+  }
+
+  async fetchBulletinAttachment({ baseUrl, upstreamSession, id, name = 'attachment.pdf' }) {
+    return this.fetchDocumentFile({
+      baseUrl,
+      upstreamSession,
+      source: 'dms',
+      docId: id,
+      type: 'UPLOADED',
+      name,
+    });
   }
 
   async logoutUpstream({ baseUrl, upstreamSession }) {

@@ -152,6 +152,24 @@ class ErpClient {
     });
   }
 
+  async fetchBulletinBoard({ upstreamSession, limit, offset }) {
+    return this._requireAdapter().fetchBulletinBoard({
+      baseUrl: this.baseUrl,
+      upstreamSession,
+      limit,
+      offset,
+    });
+  }
+
+  async fetchBulletinAttachment({ upstreamSession, id, name }) {
+    return this._requireAdapter().fetchBulletinAttachment({
+      baseUrl: this.baseUrl,
+      upstreamSession,
+      id,
+      name,
+    });
+  }
+
   async keepAliveSession({ upstreamSession }) {
     if (!this.adapter || typeof this.adapter.keepAliveSession !== 'function') {
       return { active: true, remainingMs: 1800000, ttlSeconds: 1800, updatedUpstreamSession: upstreamSession };

@@ -78,6 +78,17 @@ const timetableQuerySchema = Joi.object({
   refresh: refreshFlag,
 });
 
+const bulletinQuerySchema = Joi.object({
+  limit: Joi.number().integer().min(1).max(100).optional(),
+  offset: Joi.number().integer().min(0).max(500).optional(),
+  refresh: refreshFlag,
+});
+
+const bulletinAttachmentQuerySchema = Joi.object({
+  id: Joi.string().trim().pattern(/^[0-9a-zA-Z_=.-]{1,128}$/).required(),
+  name: Joi.string().trim().max(180).optional(),
+});
+
 module.exports = {
   erpLoginSchema,
   termQuerySchema,
@@ -92,4 +103,6 @@ module.exports = {
   hallTicketsQuerySchema,
   hallTicketPdfQuerySchema,
   timetableQuerySchema,
+  bulletinQuerySchema,
+  bulletinAttachmentQuerySchema,
 };

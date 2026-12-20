@@ -19,6 +19,8 @@ const {
   hallTicketsQuerySchema,
   hallTicketPdfQuerySchema,
   timetableQuerySchema,
+  bulletinQuerySchema,
+  bulletinAttachmentQuerySchema,
 } = require('./erpSchema');
 const erpController = require('./erpController');
 
@@ -80,5 +82,12 @@ router.get(
   erpController.getHallTicketPdf
 );
 router.get('/timetable', erpLimiter, validateQuery(timetableQuerySchema), erpController.getTimetable);
+router.get('/bulletin', erpLimiter, validateQuery(bulletinQuerySchema), erpController.getBulletinBoard);
+router.get(
+  '/bulletin/attachment',
+  erpLimiter,
+  validateQuery(bulletinAttachmentQuerySchema),
+  erpController.downloadBulletinAttachment
+);
 
 module.exports = router;

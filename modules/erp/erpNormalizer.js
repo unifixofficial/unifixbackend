@@ -153,13 +153,88 @@ function normalizeSyllabusResponse(raw = {}, syncedAt = new Date().toISOString()
   };
 }
 
+function parseRomanNumeral(roman) {
+  if (!roman) return null;
+  const map = { I: 1, V: 5, X: 10, L: 50 };
+  const s = String(roman).trim().toUpperCase();
+  if (!/^[IVXL]+$/.test(s)) return null;
+  let total = 0;
+  for (let i = 0; i < s.length; i++) {
+    const cur = map[s[i]];
+    const next = map[s[i + 1]] || 0;
+    total += cur < next ? -cur : cur;
+  }
+  return total > 0 ? total : null;
+}
+
+function parseSemesterRank(semesterName) {
+  if (!semesterName) return 0;
+  const text = String(semesterName).trim();
+  // Match standalone Roman numeral or trailing Roman numeral (e.g., "IV", "SEM V", "Semester III")
+  const romanMatch = text.match(/(?:^|\b)(?:SEM(?:ESTER)?\s*)?([IVXL]+)\b/i);
+  if (romanMatch) {
+    const val = parseRomanNumeral(romanMatch[1]);
+    if (val !== null) return val;
+  }
+  // Match numeric semester (e.g., "5", "Sem 5", "Semester 4")
+  const numMatch = text.match(/(\d+)/);
+  if (numMatch) {
+    const n = Number(numMatch[1]);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return 0;
+}
+
+function parseExamDateMs(item) {
+  if (!item || typeof item !== 'object') return 0;
+  const rawDate = item.resultDeclarationDate || item.declarationDate || '';
+  if (rawDate) {
+    const parsed = Date.parse(String(rawDate).trim());
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  // Fallback: parse month/year from examName (e.g., "NOV-2026", "MAY 2026", "DEC 2025")
+  const examName = String(item.ExamName ?? item.examName ?? '').trim();
+  const months = {
+    jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+    jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+  };
+  const m = examName.match(/([A-Za-z]{3})[a-z]*[\s\-_/]*(\d{4})/);
+  if (m) {
+    const monthIdx = months[m[1].toLowerCase()];
+    const year = Number(m[2]);
+    if (monthIdx !== undefined && Number.isFinite(year)) {
+      return Date.UTC(year, monthIdx, 1);
+    }
+  }
+  return 0;
+}
+
+function compareExamSchedulesDesc(a, b) {
+  const rankA = parseSemesterRank(a?.semesterName);
+  const rankB = parseSemesterRank(b?.semesterName);
+  if (rankA !== rankB) return rankB - rankA;
+
+  const dateA = parseExamDateMs(a);
+  const dateB = parseExamDateMs(b);
+  if (dateA !== dateB) return dateB - dateA;
+
+  const ttA = Number(a?.examScheduleTimetableId || 0);
+  const ttB = Number(b?.examScheduleTimetableId || 0);
+  if (Number.isFinite(ttA) && Number.isFinite(ttB) && ttA !== ttB) {
+    return ttB - ttA;
+  }
+  return 0;
+}
+
 function normalizeResultsResponse(raw = {}, syncedAt = new Date().toISOString()) {
-  const schedules = (Array.isArray(raw.schedules) ? raw.schedules : []).map((s) => ({
-    examScheduleId: String(s.examScheduleId || ''),
-    examName: toCleanString(s.ExamName ?? s.examName, 'Exam'),
-    semesterName: toCleanString(s.semesterName, ''),
-    resultDeclarationDate: toCleanString(s.resultDeclarationDate),
-  }));
+  const schedules = (Array.isArray(raw.schedules) ? raw.schedules : [])
+    .map((s) => ({
+      examScheduleId: String(s.examScheduleId || ''),
+      examName: toCleanString(s.ExamName ?? s.examName, 'Exam'),
+      semesterName: toCleanString(s.semesterName, ''),
+      resultDeclarationDate: toCleanString(s.resultDeclarationDate),
+    }))
+    .sort(compareExamSchedulesDesc);
 
   const rows = Array.isArray(raw.subjects) ? raw.subjects : [];
   const first = rows[0] || {};
@@ -181,18 +256,20 @@ function normalizeResultsResponse(raw = {}, syncedAt = new Date().toISOString())
     status: toCleanString(r.status || r.resultStatus),
   }));
 
-  const history = (Array.isArray(raw.history) ? raw.history : []).map((h) => ({
-    examScheduleId: String(h.examScheduleId || ''),
-    examName: toCleanString(h.examName, 'Exam'),
-    semesterName: toCleanString(h.semesterName, ''),
-    resultDeclarationDate: toCleanString(h.resultDeclarationDate),
-    sgpa: toNullableNumber(h.sgpa),
-    cgpa: toNullableNumber(h.cgpa),
-    percentage: toNullableNumber(h.percentage),
-    obtainedMarks: toNullableNumber(h.obtainedMarks),
-    outOfMarks: toNullableNumber(h.outOfMarks),
-    status: toCleanString(h.status),
-  }));
+  const history = (Array.isArray(raw.history) ? raw.history : [])
+    .map((h) => ({
+      examScheduleId: String(h.examScheduleId || ''),
+      examName: toCleanString(h.examName, 'Exam'),
+      semesterName: toCleanString(h.semesterName, ''),
+      resultDeclarationDate: toCleanString(h.resultDeclarationDate),
+      sgpa: toNullableNumber(h.sgpa),
+      cgpa: toNullableNumber(h.cgpa),
+      percentage: toNullableNumber(h.percentage),
+      obtainedMarks: toNullableNumber(h.obtainedMarks),
+      outOfMarks: toNullableNumber(h.outOfMarks),
+      status: toCleanString(h.status),
+    }))
+    .sort(compareExamSchedulesDesc);
 
   return {
     schedules,
@@ -880,6 +957,123 @@ function normalizeTimetableResponse(raw = {}, syncedAt = new Date().toISOString(
   };
 }
 
+function decodeBulletinHtml(raw) {
+  if (!raw) return { title: 'Bulletin Post', body: '', links: [] };
+  let decoded = String(raw);
+  if (decoded.includes('%')) {
+    try {
+      decoded = decodeURIComponent(decoded);
+    } catch {
+      // Keep original string if '%' is literal.
+    }
+  }
+
+  const links = [];
+  const linkRegex = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let lm;
+  while ((lm = linkRegex.exec(decoded)) !== null) {
+    const url = lm[1].trim();
+    const label = lm[2].replace(/<[^>]+>/g, '').trim() || url;
+    if (/^https?:\/\//i.test(url)) {
+      links.push({ label, url });
+    }
+  }
+
+  const textWithBreaks = decoded
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n')
+    .replace(/<\/div>/gi, '\n')
+    .replace(/<\/li>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'");
+
+  const lines = textWithBreaks
+    .split('\n')
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .filter((l) => !/^New Post:?$/i.test(l));
+
+  const title = lines[0] || 'Bulletin Post';
+  const body = lines.join('\n\n');
+  return { title, body, links };
+}
+
+function parseBulletinTimestampMs(dateStr, timeStr) {
+  const combined = `${String(dateStr || '').trim()} ${String(timeStr || '').trim()}`.trim();
+  if (!combined) return 0;
+  const parsed = Date.parse(combined);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function normalizeBulletinBoardResponse(raw = {}, syncedAt = new Date().toISOString()) {
+  const rawPosts = Array.isArray(raw.posts) ? raw.posts : [];
+  const authorPhotos = raw.authorPhotos && typeof raw.authorPhotos === 'object' ? raw.authorPhotos : {};
+
+  const posts = rawPosts
+    .map((p, idx) => {
+      if (!p || typeof p !== 'object') return null;
+      const postId = toCleanString(p.alumniRingPostId || p.alumniRingPostDetailId || `post-${idx}`);
+      const userId = toCleanString(p.userId || p.id || '');
+      const author = toCleanString(p.name || 'VCET Faculty');
+      const date = toCleanString(p.date || '');
+      const time = toCleanString(p.time || '');
+      const dateLabel = [date, time].filter(Boolean).join(' · ') || null;
+      const timestampMs = parseBulletinTimestampMs(date, time);
+      const { title, body, links } = decodeBulletinHtml(p.description);
+
+      const rawAtts = Array.isArray(p.attachments) ? p.attachments : [];
+      const attachments = rawAtts
+        .map((a, aIdx) => {
+          if (!a || typeof a !== 'object') return null;
+          const id = toCleanString(a.eDocId || a.documentId || `att-${aIdx}`);
+          const name = toCleanString(a.name || `Attachment_${aIdx + 1}`);
+          const ext = toCleanString(a.type || '').toLowerCase();
+          return {
+            id,
+            name,
+            ext,
+            isPdf: ext === 'pdf' || name.toLowerCase().endsWith('.pdf'),
+            downloadable: Boolean(a.eDocId),
+          };
+        })
+        .filter(Boolean);
+
+      return {
+        id: postId,
+        author,
+        authorId: userId,
+        authorPhotoUrl: userId && authorPhotos[userId] ? authorPhotos[userId] : null,
+        date: dateLabel,
+        rawDate: date,
+        rawTime: time,
+        timestampMs,
+        title,
+        body,
+        isNew: Boolean(p.latestPost),
+        links,
+        attachments,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => {
+      if (b.timestampMs !== a.timestampMs) return b.timestampMs - a.timestampMs;
+      return Number(b.id || 0) - Number(a.id || 0);
+    });
+
+  return {
+    posts,
+    totalCount: posts.length,
+    lastSyncedAt: syncedAt,
+  };
+}
+
 module.exports = {
   normalizeAttendanceResponse,
   normalizeSubjectAttendanceLogsResponse,
@@ -898,4 +1092,6 @@ module.exports = {
   normalizeDocumentsResponse,
   normalizeHallTicketsResponse,
   normalizeTimetableResponse,
+  compareExamSchedulesDesc,
+  normalizeBulletinBoardResponse,
 };

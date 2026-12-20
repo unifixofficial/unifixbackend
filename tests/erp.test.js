@@ -773,3 +773,71 @@ test('normalizeTimetableResponse sorts chronologically and preserves overlapping
   assert.strictEqual(oct7[2].topic, '');
   assert.strictEqual(oct7[0].sharedDocuments.length, 1);
 });
+
+test('normalizeResultsResponse sorts semesters descending and orders same-semester attempts by date', () => {
+  const { normalizeResultsResponse } = require('../modules/erp/erpNormalizer');
+
+  const result = normalizeResultsResponse({
+    schedules: [
+      { examScheduleId: 's4', ExamName: 'MAY-2026', semesterName: 'IV', resultDeclarationDate: '2026-12-01' },
+      { examScheduleId: 's3', ExamName: 'NOV 2025', semesterName: 'III', resultDeclarationDate: '2026-01-19' },
+      { examScheduleId: 's5-old', ExamName: 'NOV-2026', semesterName: 'V', resultDeclarationDate: '2026-12-10' },
+      { examScheduleId: 's5-new', ExamName: 'DEC-2026 ATKT', semesterName: 'V', resultDeclarationDate: '2026-12-20' },
+    ],
+    history: [
+      { examScheduleId: 's3', examName: 'NOV 2025', semesterName: 'III', resultDeclarationDate: '2026-01-19', sgpa: 8.1 },
+      { examScheduleId: 's5-new', examName: 'DEC-2026 ATKT', semesterName: 'V', resultDeclarationDate: '2026-12-20', sgpa: 8.9 },
+      { examScheduleId: 's4', examName: 'MAY-2026', semesterName: 'IV', resultDeclarationDate: '2026-12-01', sgpa: 8.5 },
+    ],
+    subjects: [],
+  });
+
+  assert.deepStrictEqual(
+    result.schedules.map((s) => s.examScheduleId),
+    ['s5-new', 's5-old', 's4', 's3']
+  );
+  assert.deepStrictEqual(
+    result.history.map((h) => h.examScheduleId),
+    ['s5-new', 's4', 's3']
+  );
+  assert.strictEqual(result.selectedSchedule.examScheduleId, 's5-new');
+});
+
+test('normalizeBulletinBoardResponse decodes HTML, sorts descending, and maps photos/attachments', () => {
+  const { normalizeBulletinBoardResponse } = require('../modules/erp/erpNormalizer');
+
+  const result = normalizeBulletinBoardResponse({
+    authorPhotos: { '12782': 'data:image/png;base64,AAA' },
+    posts: [
+      {
+        alumniRingPostId: '56307',
+        userId: '12782',
+        name: 'Mr. Vishal Vijay Pande',
+        description: encodeURIComponent('<b>New Post: </b><br/><p>Circular regarding summer 2027</p>'),
+        date: 'Dec 20,2026',
+        time: '08:48 AM',
+        latestPost: true,
+        attachments: [],
+      },
+      {
+        alumniRingPostId: '56308',
+        userId: '12782',
+        name: 'Mr. Vishal Vijay Pande',
+        description: encodeURIComponent('<b>New Post: </b><br/><p>NOTICE &ndash; PHOTOCOPY</p><p>Check <a href="https://erp.vcet.edu.in">ERP</a></p>'),
+        date: 'Dec 20,2026',
+        time: '10:20 AM',
+        latestPost: true,
+        attachments: [{ name: 'Notice.pdf', eDocId: 'abc123', type: 'pdf' }],
+      },
+    ],
+  });
+
+  assert.strictEqual(result.totalCount, 2);
+  assert.strictEqual(result.posts[0].id, '56308');
+  assert.strictEqual(result.posts[1].id, '56307');
+  assert.strictEqual(result.posts[0].title, 'NOTICE – PHOTOCOPY');
+  assert.strictEqual(result.posts[0].authorPhotoUrl, 'data:image/png;base64,AAA');
+  assert.strictEqual(result.posts[0].links.length, 1);
+  assert.strictEqual(result.posts[0].attachments.length, 1);
+  assert.strictEqual(result.posts[0].attachments[0].isPdf, true);
+});

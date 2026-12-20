@@ -343,6 +343,38 @@ function createErpController(service = defaultService) {
       }
     },
 
+    getBulletinBoard: async (req, res) => {
+      try {
+        const bulletin = await service.getBulletinBoard({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          limit: req.query?.limit,
+          offset: req.query?.offset,
+          refresh: isRefreshRequested(req),
+        });
+        return sendSuccess(res, { bulletin });
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
+    downloadBulletinAttachment: async (req, res) => {
+      try {
+        const { buffer, contentType, filename } = await service.getBulletinAttachment({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          id: req.query.id,
+          name: req.query.name,
+        });
+        res.setHeader('Content-Type', contentType || 'application/pdf');
+        res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+        res.setHeader('Content-Length', String(buffer.length));
+        return res.status(200).send(buffer);
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
     logout: async (req, res) => {
       try {
         const result = await service.logout({

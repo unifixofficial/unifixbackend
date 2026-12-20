@@ -17,6 +17,7 @@ const {
   normalizeDocumentsResponse,
   normalizeHallTicketsResponse,
   normalizeTimetableResponse,
+  normalizeBulletinBoardResponse,
 } = require('./erpNormalizer');
 
 /**
@@ -304,7 +305,7 @@ class ErpService {
     return this._executeWithSession({
       uid,
       sessionId,
-      resourceKey: `results:${examScheduleId || 'latest'}`,
+      resourceKey: `results:v2:${examScheduleId || 'latest'}`,
       ttlSeconds: 600,
       refresh,
       fetcher: (upstreamSession) => this.client.fetchResults({ upstreamSession, examScheduleId }),
@@ -399,6 +400,61 @@ class ErpService {
     });
   }
 
+  async getBulletinBoard({ uid, sessionId, limit = 30, offset = 0, refresh = false }) {
+    const safeLimit = Math.min(Math.max(Number(limit) || 30, 1), 100);
+    const safeOffset = Math.max(Number(offset) || 0, 0);
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: `bulletin:${safeLimit}:${safeOffset}`,
+      ttlSeconds: 180,
+      refresh,
+      fetcher: (upstreamSession) =>
+        this.client.fetchBulletinBoard({ upstreamSession, limit: safeLimit, offset: safeOffset }),
+      normalizer: (raw) => normalizeBulletinBoardResponse(raw),
+    });
+  }
+
+  async getBulletinAttachment({ uid, sessionId, id, name }) {
+    const { effectiveSessionId, record } = await this._requireSession(uid, sessionId);
+
+    // Enforce student-specific ownership: verify attachment exists in student's own bulletin posts.
+    const bulletin = await this.getBulletinBoard({ uid, sessionId: effectiveSessionId, limit: 50, offset: 0 });
+    const ownsAttachment = bulletin.posts.some((post) =>
+      post.attachments.some((att) => att.downloadable && att.id === String(id))
+    );
+    if (!ownsAttachment) {
+      throw new ErpClientError('Bulletin attachment not found for your account.', {
+        status: 404,
+        code: 'ERP_DOCUMENT_NOT_FOUND',
+      });
+    }
+
+    try {
+      const result = await this.client.fetchBulletinAttachment({
+        upstreamSession: record.upstream,
+        id,
+        name,
+      });
+      await this.sessionStore.touchSession(
+        uid,
+        effectiveSessionId,
+        result.updatedUpstreamSession || record.upstream
+      );
+      return {
+        buffer: result.buffer,
+        contentType: result.contentType,
+        filename: result.filename,
+      };
+    } catch (err) {
+      if (err?.code === 'ERP_SESSION_EXPIRED') {
+        await this.sessionStore.deleteSession(uid, effectiveSessionId);
+        await this.cache.invalidateUser(uid);
+      }
+      throw err;
+    }
+  }
+
   async getUpdates({ uid, sessionId, month, year, refresh = false }) {
     const now = new Date();
     const m = month || now.getMonth() + 1;
@@ -430,7 +486,7 @@ class ErpService {
     return this._executeWithSession({
       uid,
       sessionId,
-      resourceKey: 'profile_photo',
+      resourceKey: 'profile_photo_v2',
       ttlSeconds: 21600,
       refresh,
       fetcher: (upstreamSession) => this.client.fetchProfilePhoto({ upstreamSession }),
@@ -571,6 +627,61 @@ class ErpService {
         this.client.fetchTimetable({ upstreamSession, termId, startDate, endDate }),
       normalizer: (raw) => normalizeTimetableResponse(raw),
     });
+  }
+
+  async getBulletinBoard({ uid, sessionId, limit = 30, offset = 0, refresh = false }) {
+    const safeLimit = Math.min(Math.max(Number(limit) || 30, 1), 100);
+    const safeOffset = Math.max(Number(offset) || 0, 0);
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: `bulletin:${safeLimit}:${safeOffset}`,
+      ttlSeconds: 180,
+      refresh,
+      fetcher: (upstreamSession) =>
+        this.client.fetchBulletinBoard({ upstreamSession, limit: safeLimit, offset: safeOffset }),
+      normalizer: (raw) => normalizeBulletinBoardResponse(raw),
+    });
+  }
+
+  async getBulletinAttachment({ uid, sessionId, id, name }) {
+    const { effectiveSessionId, record } = await this._requireSession(uid, sessionId);
+
+    // Enforce student-specific ownership: verify attachment exists in student's own bulletin posts.
+    const bulletin = await this.getBulletinBoard({ uid, sessionId: effectiveSessionId, limit: 50, offset: 0 });
+    const ownsAttachment = bulletin.posts.some((post) =>
+      post.attachments.some((att) => att.downloadable && att.id === String(id))
+    );
+    if (!ownsAttachment) {
+      throw new ErpClientError('Bulletin attachment not found for your account.', {
+        status: 404,
+        code: 'ERP_DOCUMENT_NOT_FOUND',
+      });
+    }
+
+    try {
+      const result = await this.client.fetchBulletinAttachment({
+        upstreamSession: record.upstream,
+        id,
+        name,
+      });
+      await this.sessionStore.touchSession(
+        uid,
+        effectiveSessionId,
+        result.updatedUpstreamSession || record.upstream
+      );
+      return {
+        buffer: result.buffer,
+        contentType: result.contentType,
+        filename: result.filename,
+      };
+    } catch (err) {
+      if (err?.code === 'ERP_SESSION_EXPIRED') {
+        await this.sessionStore.deleteSession(uid, effectiveSessionId);
+        await this.cache.invalidateUser(uid);
+      }
+      throw err;
+    }
   }
 
   async logout({ uid, sessionId }) {
