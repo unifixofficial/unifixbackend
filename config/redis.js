@@ -3,6 +3,7 @@ const Redis = require('ioredis');
 const redisOptions = {
   maxRetriesPerRequest: null,
   enableReadyCheck: false,
+  connectTimeout: 5000,
   retryStrategy: (times) => Math.min(times * 500, 5000),
 };
 
@@ -15,7 +16,13 @@ const createRedisConnection = () => {
   return instance;
 };
 
-const redis = new Redis(process.env.REDIS_URL, redisOptions);
+// Shared non-blocking client (rate limiter, ERP cache/session, BullMQ Queue producers).
+// Bounded commandTimeout prevents HTTP requests from hanging indefinitely on Redis stalls;
+// BullMQ Workers must use createRedisConnection() because they issue blocking commands.
+const redis = new Redis(process.env.REDIS_URL, {
+  ...redisOptions,
+  commandTimeout: 5000,
+});
 
 redis.on('connect', () => {
   const logger = require('../services/logger');

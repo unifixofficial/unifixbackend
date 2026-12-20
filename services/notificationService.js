@@ -133,67 +133,74 @@ const buildDeepLink = (data = {}) => {
 const getDeviceTokensForUser = async (uid) => {
   const rows = await prisma.deviceToken.findMany({
     where: { userId: uid },
+    distinct: ['token'],
     select: { token: true },
   });
   return rows.map(r => r.token);
 };
 
 const getAllUserTokens = async (excludeUid = null) => {
-  const users = await prisma.user.findMany({
+  const rows = await prisma.deviceToken.findMany({
     where: {
-      id: excludeUid ? { not: excludeUid } : undefined,
-      accountStatus: 'active',
-      deviceTokens: { some: {} },
+      user: {
+        ...(excludeUid ? { id: { not: excludeUid } } : {}),
+        accountStatus: 'active',
+        OR: [
+          { role: null },
+          { role: { not: 'staff' } },
+          { role: 'staff', verificationStatus: 'approved' },
+        ],
+      },
     },
-    select: {
-      id: true,
-      role: true,
-      verificationStatus: true,
-      deviceTokens: { select: { token: true } },
-    },
+    distinct: ['token'],
+    select: { token: true },
+    take: 5000,
   });
-
-  const tokens = [];
-  for (const u of users) {
-    if (u.role === 'staff' && u.verificationStatus !== 'approved') continue;
-    u.deviceTokens.forEach(dt => tokens.push(dt.token));
-  }
-  return [...new Set(tokens)];
+  return rows.map(r => r.token);
 };
 
 const getTokensByRole = async (roles = [], excludeUid = null) => {
   if (!Array.isArray(roles) || roles.length === 0) return [];
-  const users = await prisma.user.findMany({
+  const rows = await prisma.deviceToken.findMany({
     where: {
-      role: { in: roles },
-      id: excludeUid ? { not: excludeUid } : undefined,
-      accountStatus: 'active',
-      deviceTokens: { some: {} },
+      user: {
+        role: { in: roles },
+        ...(excludeUid ? { id: { not: excludeUid } } : {}),
+        accountStatus: 'active',
+        ...(roles.includes('staff')
+          ? {
+              OR: [
+                { role: { not: 'staff' } },
+                { role: 'staff', verificationStatus: 'approved' },
+              ],
+            }
+          : {}),
+      },
     },
-    select: { role: true, verificationStatus: true, deviceTokens: { select: { token: true } } },
+    distinct: ['token'],
+    select: { token: true },
+    take: 5000,
   });
-  const tokens = [];
-  for (const u of users) {
-    if (u.role === 'staff' && u.verificationStatus !== 'approved') continue;
-    for (const dt of u.deviceTokens) tokens.push(dt.token);
-  }
-  return [...new Set(tokens)];
+  return rows.map(r => r.token);
 };
 
 const getTokensByDesignation = async (designation, excludeUid = null, gender = null) => {
-  const users = await prisma.user.findMany({
+  const rows = await prisma.deviceToken.findMany({
     where: {
-      role: 'staff',
-      designation,
-      verificationStatus: 'approved',
-      accountStatus: 'active',
-      id: excludeUid ? { not: excludeUid } : undefined,
-      ...(gender ? { gender } : {}),
-      deviceTokens: { some: {} },
+      user: {
+        role: 'staff',
+        designation,
+        verificationStatus: 'approved',
+        accountStatus: 'active',
+        ...(excludeUid ? { id: { not: excludeUid } } : {}),
+        ...(gender ? { gender } : {}),
+      },
     },
-    select: { deviceTokens: { select: { token: true } } },
+    distinct: ['token'],
+    select: { token: true },
+    take: 1000,
   });
-  return users.flatMap(u => u.deviceTokens.map(dt => dt.token));
+  return rows.map(r => r.token);
 };
 
 const getTokenForUid = async (uid) => {

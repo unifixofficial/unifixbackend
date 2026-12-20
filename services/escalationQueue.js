@@ -1,22 +1,22 @@
 const { Queue } = require('bullmq');
-const redisModule = require('../config/redis');
+const redis = require('../config/redis');
+const logger = require('./logger');
 const { ESCALATION_LIMITS, HOD_EMAIL_DELAY } = require('../config/escalationLimits');
 
-const queueConnection = () => {
-  if (typeof redisModule.createRedisConnection === 'function') {
-    return redisModule.createRedisConnection();
-  }
-  return redisModule;
-};
-
+// BullMQ Queue producers only issue non-blocking commands, so they can safely
+// share the primary non-blocking Redis connection instead of opening 2 extra sockets.
 const escalationQueue = new Queue('escalation', {
-  connection: queueConnection(),
+  connection: redis,
   defaultJobOptions: {
     removeOnComplete: 50,
     removeOnFail: 100,
     attempts: 3,
     backoff: { type: 'exponential', delay: 5000 },
   },
+});
+
+escalationQueue.on('error', (err) => {
+  logger.error('[Queue] Escalation queue error', { error: err.message });
 });
 
 async function scheduleEscalation(complaintId, category, startTime) {
@@ -83,13 +83,17 @@ async function cancelEscalation(complaintId) {
 }
 
 const cleanupQueue = new Queue('cleanup', {
-  connection: queueConnection(),
+  connection: redis,
   defaultJobOptions: {
     removeOnComplete: 10,
     removeOnFail: 20,
     attempts: 3,
     backoff: { type: 'exponential', delay: 5000 },
   },
+});
+
+cleanupQueue.on('error', (err) => {
+  logger.error('[Queue] Cleanup queue error', { error: err.message });
 });
 
 async function scheduleCleanup() {

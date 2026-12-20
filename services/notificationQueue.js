@@ -1,15 +1,13 @@
 const { Queue } = require('bullmq');
-const redisModule = require('../config/redis');
+const redis = require('../config/redis');
+const logger = require('./logger');
 
-const queueConnection = () => {
-  if (typeof redisModule.createRedisConnection === 'function') {
-    return redisModule.createRedisConnection();
-  }
-  return redisModule;
-};
+let bulkSeq = 0;
 
+// BullMQ Queue producers only issue non-blocking commands, so they can safely
+// share the primary non-blocking Redis connection.
 const notificationQueue = new Queue('notifications', {
-  connection: queueConnection(),
+  connection: redis,
   defaultJobOptions: {
     removeOnComplete: 100,
     removeOnFail: 100,
@@ -18,18 +16,28 @@ const notificationQueue = new Queue('notifications', {
   },
 });
 
+notificationQueue.on('error', (err) => {
+  logger.error('[Queue] Notification queue error', { error: err.message });
+});
+
 const enqueueBulkPush = async (tokens, title, body, data = {}) => {
   if (!Array.isArray(tokens) || tokens.length === 0) return null;
   const unique = [...new Set(tokens.filter((t) => typeof t === 'string' && t.length > 0))];
   if (unique.length === 0) return null;
   const batchSize = 500;
-  const jobs = [];
+  const ts = Date.now();
+  const seq = ++bulkSeq;
+  const bulkJobs = [];
   for (let i = 0; i < unique.length; i += batchSize) {
     const batch = unique.slice(i, i + batchSize);
-    const jobId = `bulk-${Date.now()}-${i}`;
-    jobs.push(await notificationQueue.add('bulk-push', { tokens: batch, title, body, data }, { jobId, removeOnComplete: true }));
+    const jobId = `bulk-${ts}-${seq}-${i}`;
+    bulkJobs.push({
+      name: 'bulk-push',
+      data: { tokens: batch, title, body, data },
+      opts: { jobId, removeOnComplete: true },
+    });
   }
-  return jobs;
+  return notificationQueue.addBulk(bulkJobs);
 };
 
 module.exports = { notificationQueue, enqueueBulkPush };

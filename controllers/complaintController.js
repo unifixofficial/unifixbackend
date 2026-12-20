@@ -512,7 +512,7 @@ const staffComplaints = async (req, res) => {
     const { getPagination } = require('../utils/pagination');
     const { limit, page, skip } = getPagination(req.query, { defaultLimit: 20, maxLimit: 100 });
 
-    const [pendingSnap, assignedSnap, rejectedSnap] = await Promise.all([
+    const [pendingSnap, assignedSnap, rejectedSnap, staffUser] = await Promise.all([
       prisma.complaint.findMany({
         where: { assignableTo: { has: uid }, status: 'pending', ...sinceFilter },
         orderBy: { createdAt: 'desc' },
@@ -531,6 +531,7 @@ const staffComplaints = async (req, res) => {
         take: limit,
         skip,
       }),
+      prisma.user.findUnique({ where: { id: uid }, select: { avgRating: true, ratingCount: true } }),
     ]);
 
     const active = assignedSnap.filter(c => c.status === 'assigned' || c.status === 'in_progress');
@@ -547,7 +548,6 @@ const staffComplaints = async (req, res) => {
       avgTimeMinutes = completedWithTimes.length > 0 ? Math.round(totalMs / completedWithTimes.length / 60000) : null;
     }
 
-    const staffUser = await prisma.user.findUnique({ where: { id: uid }, select: { avgRating: true, ratingCount: true } });
     const rejected = rejectedSnap.filter(c => Array.isArray(c.rejectedBy) && c.rejectedBy.some(r => r.uid === uid));
 
     sendSuccess(res, {

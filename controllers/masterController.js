@@ -42,8 +42,12 @@ const broadcastMasterUpdate = (event, data) => {
 
 const notifyAllUsers = async (title, body, data) => {
   try {
-    const devices = await prisma.deviceToken.findMany({ select: { token: true }, take: 5000 });
-    const tokens = [...new Set(devices.map(d => d.token))];
+    const devices = await prisma.deviceToken.findMany({
+      distinct: ['token'],
+      select: { token: true },
+      take: 5000,
+    });
+    const tokens = devices.map(d => d.token);
     if (tokens.length > 0) {
       try { const { enqueueBulkPush } = require('../services/notificationQueue'); await enqueueBulkPush(tokens, title, body, data); } catch { await sendPushNotification(tokens.slice(0, 500), title, body, data); }
     }
@@ -54,35 +58,32 @@ const notifyAllUsers = async (title, body, data) => {
 
 const getAll = async (req, res) => {
   try {
-    const cached = cacheService.get('master:all');
-    if (cached) return sendSuccess(res, cached);
-
-    const [categories, buildings, lfCategories] = await Promise.all([
-      prisma.category.findMany({
-        where: { isActive: true },
-        orderBy: { displayOrder: 'asc' },
-        include: {
-          subCategories: {
-            where: { isActive: true },
-            orderBy: { displayOrder: 'asc' },
+    const payload = await cacheService.getOrSet('master:all', 5 * 60 * 1000, async () => {
+      const [categories, buildings, lfCategories] = await Promise.all([
+        prisma.category.findMany({
+          where: { isActive: true },
+          orderBy: { displayOrder: 'asc' },
+          include: {
+            subCategories: {
+              where: { isActive: true },
+              orderBy: { displayOrder: 'asc' },
+            },
           },
-        },
-      }),
-      prisma.building.findMany({
-        where: { isActive: true },
-        include: {
-          floors: { where: { isActive: true }, orderBy: { floorNumber: 'asc' } },
-          rooms: { where: { isActive: true }, orderBy: { roomNumber: 'asc' } },
-        },
-      }),
-      prisma.lostFoundCategory.findMany({
-        where: { isActive: true },
-        orderBy: { displayOrder: 'asc' },
-      }),
-    ]);
-
-    const payload = { categories, buildings, lfCategories };
-    cacheService.set('master:all', payload, 5 * 60 * 1000);
+        }),
+        prisma.building.findMany({
+          where: { isActive: true },
+          include: {
+            floors: { where: { isActive: true }, orderBy: { floorNumber: 'asc' } },
+            rooms: { where: { isActive: true }, orderBy: { roomNumber: 'asc' } },
+          },
+        }),
+        prisma.lostFoundCategory.findMany({
+          where: { isActive: true },
+          orderBy: { displayOrder: 'asc' },
+        }),
+      ]);
+      return { categories, buildings, lfCategories };
+    });
     sendSuccess(res, payload);
   } catch (err) {
     sendError(res, 'Request failed. Please try again.');
@@ -91,27 +92,24 @@ const getAll = async (req, res) => {
 
 const getAllAdmin = async (req, res) => {
   try {
-    const cached = cacheService.get('master:admin_all');
-    if (cached) return sendSuccess(res, cached);
-
-    const [categories, buildings, lfCategories] = await Promise.all([
-      prisma.category.findMany({
-        orderBy: { displayOrder: 'asc' },
-        include: {
-          subCategories: { orderBy: { displayOrder: 'asc' } },
-        },
-      }),
-      prisma.building.findMany({
-        include: {
-          floors: { orderBy: { floorNumber: 'asc' } },
-          rooms: { orderBy: { roomNumber: 'asc' } },
-        },
-      }),
-      prisma.lostFoundCategory.findMany({ orderBy: { displayOrder: 'asc' } }),
-    ]);
-
-    const payload = { categories, buildings, lfCategories };
-    cacheService.set('master:admin_all', payload, 5 * 60 * 1000);
+    const payload = await cacheService.getOrSet('master:admin_all', 5 * 60 * 1000, async () => {
+      const [categories, buildings, lfCategories] = await Promise.all([
+        prisma.category.findMany({
+          orderBy: { displayOrder: 'asc' },
+          include: {
+            subCategories: { orderBy: { displayOrder: 'asc' } },
+          },
+        }),
+        prisma.building.findMany({
+          include: {
+            floors: { orderBy: { floorNumber: 'asc' } },
+            rooms: { orderBy: { roomNumber: 'asc' } },
+          },
+        }),
+        prisma.lostFoundCategory.findMany({ orderBy: { displayOrder: 'asc' } }),
+      ]);
+      return { categories, buildings, lfCategories };
+    });
     sendSuccess(res, payload);
   } catch (err) {
     sendError(res, 'Request failed. Please try again.');

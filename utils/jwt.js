@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { jwtAccessSecret, jwtRefreshSecret, jwtAccessExpiresIn, jwtRefreshExpiresIn } = require('../config/env');
 
@@ -6,7 +7,11 @@ const signAccessToken = (payload) => {
 };
 
 const signRefreshToken = (payload) => {
-  return jwt.sign(payload, jwtRefreshSecret, { expiresIn: jwtRefreshExpiresIn });
+  return jwt.sign(
+    { ...payload, jti: payload?.jti || crypto.randomUUID() },
+    jwtRefreshSecret,
+    { expiresIn: jwtRefreshExpiresIn }
+  );
 };
 
 const verifyAccessToken = (token) => {

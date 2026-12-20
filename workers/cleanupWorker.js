@@ -74,6 +74,7 @@ const worker = new Worker(
 worker.runDailyCleanup = runDailyCleanup;
 
 worker.on('completed', (job) => logger.info('[Cleanup] Job completed', { jobId: job.id }));
+worker.on('error', (err) => logger.error('[Cleanup] Worker error', { error: err.message }));
 worker.on('failed', (job, err) => {
   logger.error('[Cleanup] Job failed', { jobId: job?.id });
   const Sentry = require('@sentry/node');

@@ -16,7 +16,10 @@ const post = async (req, res) => {
     }
     if (itemName.length > 100 || description.length > 2000 || howToReach.length > 300) return sendError(res, 'Input too long', 400);
 
-    const user = await prisma.user.findUnique({ where: { id: uid } });
+    const user = await prisma.user.findUnique({
+      where: { id: uid },
+      select: { fullName: true, role: true, department: true },
+    });
     if (!user) return sendError(res, 'User not found', 404);
     if (user.role === 'staff') return sendError(res, 'Staff cannot post lost reports.', 403);
 
@@ -36,10 +39,10 @@ const post = async (req, res) => {
       },
     });
 
-const ownerTokens = await getTokenForUid(uid);
-    const otherTokens = await getTokensByRole(['student', 'teacher'], uid);
-    void ownerTokens;
-    void otherTokens;
+    const [ownerTokens, otherTokens] = await Promise.all([
+      getTokenForUid(uid),
+      getTokensByRole(['student', 'teacher'], uid),
+    ]);
 
     if (ownerTokens.length > 0) {
       await sendPushNotification(ownerTokens, 'Lost Item Report', `You posted a lost item report: ${itemName.trim()}`, { type: 'new_lost_report', reportId: report.id });
@@ -63,6 +66,7 @@ const feed = async (req, res) => {
       const [updated, deleted] = await Promise.all([
         prisma.lostReport.findMany({
           where: { status: { in: ['active', 'found'] }, updatedAt: { gt: since } },
+          include: { postedBy: { select: { profilePhoto: true } } },
           orderBy: { updatedAt: 'desc' },
           take: 200,
         }),
@@ -74,14 +78,21 @@ const feed = async (req, res) => {
       ]);
 
       return sendSuccess(res, {
-        items: updated.map(r => ({ ...r, postedAt: r.postedAt?.getTime() ?? null, isMyPost: r.postedById === uid })),
+        items: updated.map(({ postedBy, ...r }) => ({
+          ...r,
+          postedByPhoto: postedBy?.profilePhoto ?? null,
+          postedAt: r.postedAt?.getTime() ?? null,
+          isMyPost: r.postedById === uid,
+        })),
         deletedIds: deleted.map(r => r.id),
         nextCursor: null,
         hasMore: false,
       });
     }
 
-    const limit = parseInt(req.query.limit) || 10;
+    let limit = parseInt(req.query.limit, 10);
+    if (!Number.isFinite(limit) || limit <= 0) limit = 10;
+    if (limit > 50) limit = 50;
     const after = req.query.after || null;
 
     const reports = await prisma.lostReport.findMany({
@@ -89,6 +100,7 @@ const feed = async (req, res) => {
         status: { in: ['active', 'found'] },
         ...(after ? { postedAt: { lt: (await prisma.lostReport.findUnique({ where: { id: after }, select: { postedAt: true } }))?.postedAt } } : {}),
       },
+      include: { postedBy: { select: { profilePhoto: true } } },
       orderBy: { postedAt: 'desc' },
       take: limit + 1,
     });
@@ -97,7 +109,12 @@ const feed = async (req, res) => {
     const page = hasMore ? reports.slice(0, limit) : reports;
 
     sendSuccess(res, {
-      items: page.map(r => ({ ...r, postedAt: r.postedAt?.getTime() ?? null, isMyPost: r.postedById === uid })),
+      items: page.map(({ postedBy, ...r }) => ({
+        ...r,
+        postedByPhoto: postedBy?.profilePhoto ?? null,
+        postedAt: r.postedAt?.getTime() ?? null,
+        isMyPost: r.postedById === uid,
+      })),
       nextCursor: hasMore ? page[page.length - 1].id : null,
       hasMore,
     });

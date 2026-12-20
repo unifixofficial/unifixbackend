@@ -236,6 +236,10 @@ model Complaint {
   @@index([category])
   @@index([createdAt])
   @@index([status, createdAt])
+  @@index([submittedById, updatedAt])
+  @@index([assignedToId, createdAt])
+  @@index([status, nextCheckAt])
+  @@index([status, completedAt])
 }
 
 model LostFound {
@@ -265,6 +269,7 @@ model LostFound {
   @@index([updatedAt])
   @@index([createdAt])
   @@index([status, createdAt])
+  @@index([postedById, createdAt])
 }
 
 model Claim {
@@ -313,6 +318,8 @@ model LostReport {
   @@index([status])
   @@index([postedAt])
   @@index([updatedAt])
+  @@index([status, postedAt])
+  @@index([status, updatedAt])
 }
 
 model IdCardRequest {
@@ -333,6 +340,7 @@ model IdCardRequest {
 
   @@index([userId])
   @@index([status])
+  @@index([requestedAt])
 }
 
 model DeletionRequest {
@@ -351,6 +359,7 @@ model DeletionRequest {
 
   @@index([userId])
   @@index([status])
+  @@index([requestedAt])
 }
 
 model DeletionLog {
@@ -364,6 +373,7 @@ model DeletionLog {
   deletedAt   DateTime @default(now())
 
   @@index([uid])
+  @@index([deletedAt])
 }
 
 model SecurityIssue {
@@ -384,6 +394,7 @@ model SecurityIssue {
 
   @@index([userId])
   @@index([status])
+  @@index([reportedAt])
 }
 
 model RaggingReport {

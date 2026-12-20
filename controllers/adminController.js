@@ -119,6 +119,8 @@ const approveStaff = async (req, res) => {
       where: { id: uid },
       data: { verificationStatus: 'approved', rejectionMessage: null, approvedAt: new Date() },
     });
+    cacheService.invalidateAuthUser(uid);
+    invalidateStatsCache();
 
     await createAuditLog({ action: 'staff_approved', performedBy: req.admin?.uid, performedByRole: 'admin', targetId: uid, targetType: 'user' });
     logger.info('[Admin] Staff approved', { uid });
@@ -141,6 +143,8 @@ const rejectStaff = async (req, res) => {
       where: { id: uid },
       data: { verificationStatus: 'rejected', rejectionMessage: rejectionMessage.trim(), profileCompleted: false, rejectedAt: new Date() },
     });
+    cacheService.invalidateAuthUser(uid);
+    invalidateStatsCache();
 
     try { await sendRejectionEmail(staff.email, staff.fullName, rejectionMessage.trim()); } catch {}
 
@@ -163,39 +167,53 @@ const invalidateStatsCache = () => {
 
 const getStats = async (req, res) => {
   try {
-    const cached = cacheService.get('admin:stats');
-    if (cached) return sendSuccess(res, cached);
+    const payload = await cacheService.getOrSet('admin:stats', 30 * 1000, async () => {
+      const [userGroups, complaints, idCards, deletions, security] = await Promise.all([
+        prisma.user.groupBy({
+          by: ['role', 'verificationStatus'],
+          _count: { _all: true },
+        }),
+        prisma.complaint.groupBy({ by: ['status'], _count: { status: true } }),
+        prisma.idCardRequest.count({ where: { status: 'pending' } }),
+        prisma.deletionRequest.count({ where: { status: 'pending' } }),
+        prisma.securityIssue.count({ where: { status: 'open' } }),
+      ]);
 
-    const [pending, approved, rejected, students, teachers, complaints, idCards, deletions, security] = await Promise.all([
-      prisma.user.count({ where: { role: 'staff', verificationStatus: 'pending' } }),
-      prisma.user.count({ where: { role: 'staff', verificationStatus: 'approved' } }),
-      prisma.user.count({ where: { role: 'staff', verificationStatus: 'rejected' } }),
-      prisma.user.count({ where: { role: 'student' } }),
-      prisma.user.count({ where: { role: 'teacher' } }),
-      prisma.complaint.groupBy({ by: ['status'], _count: { status: true } }),
-      prisma.idCardRequest.count({ where: { status: 'pending' } }),
-      prisma.deletionRequest.count({ where: { status: 'pending' } }),
-      prisma.securityIssue.count({ where: { status: 'open' } }),
-    ]);
+      let pending = 0;
+      let approved = 0;
+      let rejected = 0;
+      let students = 0;
+      let teachers = 0;
+      for (const g of userGroups) {
+        if (g.role === 'staff') {
+          if (g.verificationStatus === 'pending') pending += g._count._all;
+          else if (g.verificationStatus === 'approved') approved += g._count._all;
+          else if (g.verificationStatus === 'rejected') rejected += g._count._all;
+        } else if (g.role === 'student') {
+          students += g._count._all;
+        } else if (g.role === 'teacher') {
+          teachers += g._count._all;
+        }
+      }
 
-    const complaintStats = { total: 0, pending: 0, assigned: 0, in_progress: 0, completed: 0, rejected: 0 };
-    complaints.forEach(g => {
-      complaintStats[g.status] = g._count.status;
-      complaintStats.total += g._count.status;
+      const complaintStats = { total: 0, pending: 0, assigned: 0, in_progress: 0, completed: 0, rejected: 0 };
+      complaints.forEach(g => {
+        complaintStats[g.status] = g._count.status;
+        complaintStats.total += g._count.status;
+      });
+
+      return {
+        stats: {
+          pending, approved, rejected,
+          total: pending + approved + rejected,
+          students, teachers,
+          complaints: complaintStats,
+          pendingIdCardRequests: idCards,
+          pendingDeletionRequests: deletions,
+          openSecurityIssues: security,
+        },
+      };
     });
-
-    const payload = {
-      stats: {
-        pending, approved, rejected,
-        total: pending + approved + rejected,
-        students, teachers,
-        complaints: complaintStats,
-        pendingIdCardRequests: idCards,
-        pendingDeletionRequests: deletions,
-        openSecurityIssues: security,
-      },
-    };
-    cacheService.set('admin:stats', payload, 30 * 1000);
     sendSuccess(res, payload);
   } catch (error) {
     sendError(res, 'Request failed. Please try again.');
@@ -355,6 +373,8 @@ const approveDeletion = async (req, res) => {
       }),
       prisma.user.update({ where: { id: request.userId }, data: { accountStatus: 'deleted' } }),
     ]);
+    cacheService.invalidateAuthUser(request.userId);
+    invalidateStatsCache();
 
     sendSuccess(res, { message: 'Staff account deleted successfully' });
   } catch (error) {

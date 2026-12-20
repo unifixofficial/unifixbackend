@@ -13,7 +13,10 @@ const post = async (req, res) => {
     if (itemName.length > 100 || (description && description.length > 2000)) return sendError(res, 'Input too long', 400);
     const uid = req.user.uid;
 
-    const user = await prisma.user.findUnique({ where: { id: uid } });
+    const user = await prisma.user.findUnique({
+      where: { id: uid },
+      select: { fullName: true, role: true, email: true },
+    });
     if (!user) return sendError(res, 'User not found', 404);
 
     const item = await prisma.lostFound.create({
@@ -32,8 +35,10 @@ const post = async (req, res) => {
       },
     });
 
-    const ownerTokens = await getTokenForUid(uid);
-    const othersTokens = await getAllUserTokens(uid);
+    const [ownerTokens, othersTokens] = await Promise.all([
+      getTokenForUid(uid),
+      getAllUserTokens(uid),
+    ]);
 
     if (ownerTokens.length > 0) {
       await sendPushNotification(ownerTokens, 'Lost & Found', `You posted a found item: ${itemName.trim()}, Collect from ${collectLocation.trim()}`, { type: 'new_lost_found', itemId: item.id, postedByRole: user.role || '' });
@@ -56,11 +61,20 @@ const feed = async (req, res) => {
     if (since) {
       const items = await prisma.lostFound.findMany({
         where: { updatedAt: { gt: since } },
+        include: { postedBy: { select: { profilePhoto: true } } },
         orderBy: { updatedAt: 'desc' },
         take: 200,
       });
       return sendSuccess(res, {
-    items: items.map(i => ({ ...i, postedBy: i.postedById, createdAt: i.createdAt?.getTime() ?? null, updatedAt: i.updatedAt?.getTime() ?? null, handedAt: i.handedAt?.getTime() ?? null, isMyPost: i.postedById === uid })),
+        items: items.map(({ postedBy, ...i }) => ({
+          ...i,
+          postedBy: i.postedById,
+          postedByPhoto: postedBy?.profilePhoto ?? null,
+          createdAt: i.createdAt?.getTime() ?? null,
+          updatedAt: i.updatedAt?.getTime() ?? null,
+          handedAt: i.handedAt?.getTime() ?? null,
+          isMyPost: i.postedById === uid,
+        })),
         nextCursor: null,
         hasMore: false,
       });
@@ -76,6 +90,7 @@ const feed = async (req, res) => {
         status: 'available',
         ...(after ? { createdAt: { lt: (await prisma.lostFound.findUnique({ where: { id: after }, select: { createdAt: true } }))?.createdAt } } : {}),
       },
+      include: { postedBy: { select: { profilePhoto: true } } },
       orderBy: { createdAt: 'desc' },
       take: limit + 1,
     });
@@ -84,7 +99,13 @@ const feed = async (req, res) => {
     const page = hasMore ? items.slice(0, limit) : items;
 
     sendSuccess(res, {
-      items: page.map(i => ({ ...i, createdAt: i.createdAt?.getTime() ?? null, isMyPost: i.postedById === uid })),
+      items: page.map(({ postedBy, ...i }) => ({
+        ...i,
+        postedBy: i.postedById,
+        postedByPhoto: postedBy?.profilePhoto ?? null,
+        createdAt: i.createdAt?.getTime() ?? null,
+        isMyPost: i.postedById === uid,
+      })),
       nextCursor: hasMore ? page[page.length - 1].id : null,
       hasMore,
     });
@@ -105,7 +126,10 @@ const handover = async (req, res) => {
     if (item.postedById !== uid) return sendError(res, 'Only the person who posted this item can mark it as handed over.', 403);
     if (item.status !== 'available') return sendError(res, 'Item already handed over.', 400);
 
-    const user = await prisma.user.findUnique({ where: { id: uid } });
+    const user = await prisma.user.findUnique({
+      where: { id: uid },
+      select: { fullName: true, role: true },
+    });
     const handedAt = new Date();
 
     await prisma.$transaction([
@@ -130,8 +154,10 @@ const handover = async (req, res) => {
       }),
     ]);
 
-    const ownerTokens = await getTokenForUid(uid);
-    const othersTokens = await getAllUserTokens(uid);
+    const [ownerTokens, othersTokens] = await Promise.all([
+      getTokenForUid(uid),
+      getAllUserTokens(uid),
+    ]);
 
     if (ownerTokens.length > 0) {
       await sendPushNotification(ownerTokens, 'Lost & Found: Item Collected', `You handed "${item.itemName}" over to ${handedToName.trim()}.`, { type: 'item_handed_over', itemId });
@@ -158,12 +184,23 @@ const myPosts = async (req, res) => {
         postedById: uid,
         ...(since ? { updatedAt: { gt: since } } : {}),
       },
+      include: { postedBy: { select: { profilePhoto: true } } },
       orderBy: { createdAt: 'desc' },
       take: pg.take,
       skip: pg.skip,
     });
 
-  sendSuccess(res, { items: items.map(i => ({ ...i, postedBy: i.postedById, createdAt: i.createdAt?.getTime() ?? null, updatedAt: i.updatedAt?.getTime() ?? null, handedAt: i.handedAt?.getTime() ?? null, isMyPost: true })) });
+    sendSuccess(res, {
+      items: items.map(({ postedBy, ...i }) => ({
+        ...i,
+        postedBy: i.postedById,
+        postedByPhoto: postedBy?.profilePhoto ?? null,
+        createdAt: i.createdAt?.getTime() ?? null,
+        updatedAt: i.updatedAt?.getTime() ?? null,
+        handedAt: i.handedAt?.getTime() ?? null,
+        isMyPost: true,
+      })),
+    });
   } catch (error) {
     sendError(res, 'Request failed. Please try again.');
   }

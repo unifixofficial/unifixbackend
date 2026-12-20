@@ -21,7 +21,6 @@ const worker = new Worker(
       return;
     }
     if (job.name === 'flag-complaint' && !complaint.flagged) {
-      const adminTokens = await getTokensByRole(['admin']);
       const updated = await prisma.complaint.updateMany({
         where: { id: complaintId, flagged: false },
         data: {
@@ -37,6 +36,7 @@ const worker = new Worker(
       if (updated.count === 0) {
         return;
       }
+      const adminTokens = await getTokensByRole(['admin']);
       if (adminTokens.length > 0) {
         await sendPushNotification(adminTokens, 'Complaint Flagged', `${complaint.category} complaint exceeded time limit.`, { type: 'escalation', complaintId });
       }
@@ -44,14 +44,31 @@ const worker = new Worker(
       await scheduleHodEmail(complaintId);
     }
     if (job.name === 'hod-email') {
-      const refetched = await prisma.complaint.findUnique({ where: { id: complaintId } });
-      if (refetched && refetched.flagged && !refetched.hodEmailSent && !refetched.flagResolved && refetched.status !== 'completed' && refetched.status !== 'rejected') {
-        const { sendEscalationHODEmail } = require('../controllers/escalationController');
-        await sendEscalationHODEmail(refetched);
-        await prisma.complaint.updateMany({
-          where: { id: complaintId, hodEmailSent: false },
+      if (complaint.flagged && !complaint.hodEmailSent) {
+        // Atomically claim hodEmailSent before sending to prevent duplicate emails on concurrent/retried runs.
+        const claimed = await prisma.complaint.updateMany({
+          where: {
+            id: complaintId,
+            flagged: true,
+            hodEmailSent: false,
+            flagResolved: false,
+            status: { notIn: ['completed', 'rejected'] },
+          },
           data: { hodEmailSent: true, hodEmailSentAt: new Date() },
         });
+        if (claimed.count === 0) {
+          return;
+        }
+        try {
+          const { sendEscalationHODEmail } = require('../controllers/escalationController');
+          await sendEscalationHODEmail(complaint);
+        } catch (err) {
+          await prisma.complaint.updateMany({
+            where: { id: complaintId, hodEmailSent: true },
+            data: { hodEmailSent: false, hodEmailSentAt: null },
+          }).catch(() => {});
+          throw err;
+        }
       }
     }
   },

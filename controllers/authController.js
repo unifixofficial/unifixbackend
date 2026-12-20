@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const argon2 = require('argon2');
 const prisma = require('../config/prisma');
 const admin = require('../config/firebase');
@@ -6,6 +7,7 @@ const { signAccessToken, signRefreshToken, getRefreshExpiry } = require('../util
 const { sendOTPEmail } = require('../services/emailService');
 const { sendSuccess, sendError } = require('../utils/response');
 const logger = require('../services/logger');
+const cacheService = require('../services/cacheService');
 const { sendPushNotification, getTokensByRole } = require('../services/notificationService');
 
 const signup = async (req, res) => {
@@ -236,6 +238,9 @@ logger.info('[Auth] Login successful', { uid: user.id, role: user.role });
   }
 };
 
+const REFRESH_GRACE_TTL_MS = 30 * 1000;
+const hashRefreshToken = (t) => crypto.createHash('sha256').update(t).digest('hex');
+
 const refreshToken = async (req, res) => {
   try {
     const { refreshToken: token } = req.body;
@@ -252,28 +257,69 @@ const refreshToken = async (req, res) => {
     const stored = await prisma.refreshToken.findUnique({ where: { token } });
     if (!stored || stored.revoked || new Date() > stored.expiresAt) {
       if (stored && stored.revoked) {
+        // Check short RFC 9700 grace window for interrupted refresh responses
+        // (e.g. network drop or app termination before client persisted the rotated token).
+        const graceKey = `refresh:grace:${hashRefreshToken(token)}`;
+        const grace = cacheService.get(graceKey);
+        if (grace && grace.userId === stored.userId && grace.nextTokenId) {
+          cacheService.del(graceKey);
+          const nextStored = await prisma.refreshToken.findUnique({
+            where: { id: grace.nextTokenId },
+          });
+          if (nextStored && !nextStored.revoked && new Date() <= nextStored.expiresAt) {
+            const user = await prisma.user.findUnique({ where: { id: stored.userId } });
+            if (user && user.accountStatus === 'active') {
+              const rotatedAccess = signAccessToken({ uid: user.id, role: user.role, tokenVersion: user.tokenVersion });
+              const rotatedRefresh = signRefreshToken({ uid: user.id });
+              const created = await prisma.$transaction(async (tx) => {
+                const claimed = await tx.refreshToken.updateMany({
+                  where: { id: nextStored.id, revoked: false },
+                  data: { revoked: true },
+                });
+                if (claimed.count === 0) return null;
+                return tx.refreshToken.create({
+                  data: { userId: user.id, token: rotatedRefresh, expiresAt: getRefreshExpiry() },
+                });
+              });
+              if (created) {
+                cacheService.set(`refresh:grace:${hashRefreshToken(nextStored.token)}`, {
+                  userId: user.id,
+                  nextTokenId: created.id,
+                }, REFRESH_GRACE_TTL_MS);
+                return sendSuccess(res, { token: rotatedAccess, refreshToken: rotatedRefresh });
+              }
+            }
+          }
+        }
+
         try {
           await prisma.refreshToken.updateMany({ where: { userId: stored.userId, revoked: false }, data: { revoked: true } });
           await prisma.user.update({ where: { id: stored.userId }, data: { tokenVersion: { increment: 1 } } });
+          cacheService.invalidateAuthUser(stored.userId);
         } catch {}
       }
       return sendError(res, 'Refresh token invalid or expired', 401);
     }
 
     const user = await prisma.user.findUnique({ where: { id: decoded.uid } });
-    if (!user || user.accountStatus === 'deleted') {
-      return sendError(res, 'User not found', 401);
+    if (!user || user.accountStatus !== 'active') {
+      return sendError(res, user?.accountStatus === 'suspended' ? 'Account suspended' : 'User not found', 401);
     }
 
     const newAccessToken = signAccessToken({ uid: user.id, role: user.role, tokenVersion: user.tokenVersion });
     const newRefreshToken = signRefreshToken({ uid: user.id });
 
-    await prisma.$transaction([
+    const [, created] = await prisma.$transaction([
       prisma.refreshToken.update({ where: { token }, data: { revoked: true } }),
       prisma.refreshToken.create({
         data: { userId: user.id, token: newRefreshToken, expiresAt: getRefreshExpiry() },
       }),
     ]);
+
+    cacheService.set(`refresh:grace:${hashRefreshToken(token)}`, {
+      userId: user.id,
+      nextTokenId: created.id,
+    }, REFRESH_GRACE_TTL_MS);
 
     sendSuccess(res, { token: newAccessToken, refreshToken: newRefreshToken });
   } catch (error) {
@@ -298,6 +344,7 @@ const changePassword = async (req, res) => {
       where: { id: uid },
       data: { passwordHash, tokenVersion: { increment: 1 } },
     });
+    cacheService.invalidateAuthUser(uid);
 
     await prisma.refreshToken.updateMany({
       where: { userId: uid },
@@ -318,6 +365,7 @@ const updateProfile = async (req, res) => {
     const updateData = { fullName: fullName.trim() };
     if (phone !== undefined) updateData.phone = phone.trim();
     await prisma.user.update({ where: { id: uid }, data: updateData });
+    cacheService.invalidateAuthUser(uid);
     sendSuccess(res, { message: 'Profile updated successfully' });
   } catch (error) {
     sendError(res, 'Request failed. Please try again.');
@@ -380,6 +428,7 @@ const completeProfile = async (req, res) => {
     }
 
     await prisma.user.update({ where: { id: uid }, data: updateData });
+    cacheService.invalidateAuthUser(uid);
     sendSuccess(res, { message: 'Profile completed successfully' });
   } catch (error) {
     sendError(res, 'Failed to complete profile', 500);
@@ -398,6 +447,7 @@ const logoutAllDevices = async (req, res) => {
         await tx.deviceToken.deleteMany({ where: { userId: uid, token: fcmToken } });
       }
     });
+    cacheService.invalidateAuthUser(uid);
 
     sendSuccess(res, { message: 'Logged out from all devices successfully' });
   } catch (error) {
@@ -446,6 +496,7 @@ const deleteAccount = async (req, res) => {
       }),
       prisma.user.update({ where: { id: uid }, data: { accountStatus: 'deleted' } }),
     ]);
+    cacheService.invalidateAuthUser(uid);
 
     sendSuccess(res, { message: 'Account deleted successfully' });
   } catch (error) {
@@ -810,6 +861,7 @@ const selectRole = async (req, res) => {
       where: { id: uid },
       data: { role },
     });
+    cacheService.invalidateAuthUser(uid);
 
     const newTokenPayload = { uid: user.id, role, tokenVersion: user.tokenVersion };
     const newAccessToken = signAccessToken(newTokenPayload);

@@ -1,5 +1,20 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
+
+process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgresql://test:test@localhost:5432/test';
+process.env.JWT_ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || 'test-access-secret-1234567890abcdef';
+process.env.JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'test-refresh-secret-1234567890abcdef';
+process.env.BREVO_API_KEY = process.env.BREVO_API_KEY || 'test';
+process.env.BREVO_SENDER_EMAIL = process.env.BREVO_SENDER_EMAIL || 'a@b.c';
+process.env.HOD_EMAIL = process.env.HOD_EMAIL || 'h@b.c';
+process.env.CRON_SECRET = process.env.CRON_SECRET || 'test';
+process.env.REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
+process.env.CLOUDINARY_CLOUD_NAME = process.env.CLOUDINARY_CLOUD_NAME || 'test';
+process.env.CLOUDINARY_API_KEY = process.env.CLOUDINARY_API_KEY || 'test-api-key';
+process.env.CLOUDINARY_API_SECRET = process.env.CLOUDINARY_API_SECRET || 'test-api-secret';
+process.env.FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'test';
+process.env.FIREBASE_CLIENT_EMAIL = process.env.FIREBASE_CLIENT_EMAIL || 'a@b.c';
+process.env.FIREBASE_PRIVATE_KEY = process.env.FIREBASE_PRIVATE_KEY || 'test';
 const crypto = require('crypto');
 const cacheService = require('../services/cacheService');
 const metricsService = require('../services/metrics');
@@ -133,4 +148,96 @@ test('Sync deduplication with pending flag handles concurrent calls cleanly', as
 
   // Exactly 2 executions: the first one, plus exactly one trailing execution for queued events
   assert.strictEqual(executions, 2);
+});
+
+test('CacheService: invalidateAuthUser clears cached auth user entry', () => {
+  cacheService.set('auth:user:u123', { id: 'u123', role: 'student' }, 30000);
+  assert.deepStrictEqual(cacheService.get('auth:user:u123'), { id: 'u123', role: 'student' });
+  cacheService.invalidateAuthUser('u123');
+  assert.strictEqual(cacheService.get('auth:user:u123'), null);
+});
+
+test('VcetErpAdapter: executes independent concurrent requests without artificial semaphore', async () => {
+  const { VcetErpAdapter } = require('../modules/erp/vcetErpAdapter');
+  let active = 0;
+  let maxSeen = 0;
+  const adapter = new VcetErpAdapter({
+    fetchImpl: async () => {
+      active += 1;
+      if (active > maxSeen) maxSeen = active;
+      await new Promise((r) => setTimeout(r, 15));
+      active -= 1;
+      return {
+        status: 200,
+        ok: true,
+        headers: { get: () => '', getSetCookie: () => [] },
+        text: async () => 'ok',
+        json: async () => ({}),
+      };
+    },
+  });
+
+  await Promise.all(
+    Array.from({ length: 30 }, (_, i) => adapter._fetch(`https://erp.example.com/${i}`))
+  );
+  assert.strictEqual(maxSeen, 30);
+});
+
+test('AdminController.getStats aggregates user groupBy and complaint groupBy accurately', async () => {
+  const prisma = require('../config/prisma');
+  const { getStats } = require('../controllers/adminController');
+  cacheService.invalidateStats();
+
+  const origUserGroupBy = prisma.user.groupBy;
+  const origComplaintGroupBy = prisma.complaint.groupBy;
+  const origIdCardCount = prisma.idCardRequest.count;
+  const origDelCount = prisma.deletionRequest.count;
+  const origSecCount = prisma.securityIssue.count;
+
+  try {
+    prisma.user.groupBy = async () => [
+      { role: 'staff', verificationStatus: 'pending', _count: { _all: 2 } },
+      { role: 'staff', verificationStatus: 'approved', _count: { _all: 5 } },
+      { role: 'staff', verificationStatus: 'rejected', _count: { _all: 1 } },
+      { role: 'student', verificationStatus: null, _count: { _all: 120 } },
+      { role: 'teacher', verificationStatus: null, _count: { _all: 15 } },
+    ];
+    prisma.complaint.groupBy = async () => [
+      { status: 'pending', _count: { status: 4 } },
+      { status: 'in_progress', _count: { status: 3 } },
+      { status: 'completed', _count: { status: 10 } },
+    ];
+    prisma.idCardRequest.count = async () => 2;
+    prisma.deletionRequest.count = async () => 1;
+    prisma.securityIssue.count = async () => 3;
+
+    let body = null;
+    const res = {
+      status() { return this; },
+      json(b) { body = b; return this; },
+    };
+
+    await getStats({}, res);
+    assert.strictEqual(body.success, true);
+    assert.strictEqual(body.stats.pending, 2);
+    assert.strictEqual(body.stats.approved, 5);
+    assert.strictEqual(body.stats.rejected, 1);
+    assert.strictEqual(body.stats.total, 8);
+    assert.strictEqual(body.stats.students, 120);
+    assert.strictEqual(body.stats.teachers, 15);
+    assert.strictEqual(body.stats.complaints.total, 17);
+    assert.strictEqual(body.stats.complaints.pending, 4);
+    assert.strictEqual(body.stats.complaints.in_progress, 3);
+    assert.strictEqual(body.stats.complaints.completed, 10);
+    assert.strictEqual(body.stats.pendingIdCardRequests, 2);
+    assert.strictEqual(body.stats.pendingDeletionRequests, 1);
+    assert.strictEqual(body.stats.openSecurityIssues, 3);
+  } finally {
+    prisma.user.groupBy = origUserGroupBy;
+    prisma.complaint.groupBy = origComplaintGroupBy;
+    prisma.idCardRequest.count = origIdCardCount;
+    prisma.deletionRequest.count = origDelCount;
+    prisma.securityIssue.count = origSecCount;
+    cacheService.invalidateStats();
+  }
 });

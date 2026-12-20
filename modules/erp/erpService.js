@@ -38,6 +38,7 @@ class ErpService {
       });
     this.isEnabledFn =
       options.isEnabledFn || (() => process.env.ERP_INTEGRATION_ENABLED === 'true');
+    this._keepAliveInFlight = new Map();
   }
 
   isEnabled() {
@@ -155,15 +156,26 @@ class ErpService {
       };
     }
 
+    const keepAliveKey = `${uid}:${activeId}`;
     try {
-      const keepAlive = await this.client.keepAliveSession({ upstreamSession: record.upstream });
-      await this.sessionStore.touchSession(
-        uid,
-        activeId,
-        keepAlive.updatedUpstreamSession || record.upstream,
-        keepAlive.ttlSeconds,
-        record
-      );
+      let pendingKeepAlive = this._keepAliveInFlight.get(keepAliveKey);
+      if (!pendingKeepAlive) {
+        pendingKeepAlive = (async () => {
+          const keepAlive = await this.client.keepAliveSession({ upstreamSession: record.upstream });
+          await this.sessionStore.touchSession(
+            uid,
+            activeId,
+            keepAlive.updatedUpstreamSession || record.upstream,
+            keepAlive.ttlSeconds,
+            record
+          );
+          return keepAlive;
+        })().finally(() => {
+          this._keepAliveInFlight.delete(keepAliveKey);
+        });
+        this._keepAliveInFlight.set(keepAliveKey, pendingKeepAlive);
+      }
+      const keepAlive = await pendingKeepAlive;
       return {
         enabled: true,
         connected: true,
@@ -266,7 +278,7 @@ class ErpService {
       uid,
       sessionId,
       resourceKey: 'terms',
-      ttlSeconds: 900,
+      ttlSeconds: 1800,
       refresh,
       fetcher: (upstreamSession) => this.client.fetchTerms({ upstreamSession }),
       normalizer: (raw) => ({ terms: normalizeTermsResponse(raw?.terms) }),
@@ -306,7 +318,7 @@ class ErpService {
       uid,
       sessionId,
       resourceKey: `results:v3:${examScheduleId || 'latest'}`,
-      ttlSeconds: 600,
+      ttlSeconds: examScheduleId ? 1800 : 600,
       refresh,
       fetcher: (upstreamSession) => this.client.fetchResults({ upstreamSession, examScheduleId }),
       normalizer: (raw) => normalizeResultsResponse(raw),
@@ -399,86 +411,6 @@ class ErpService {
         result.updatedUpstreamSession || record.upstream
       );
       return { buffer: result.buffer, filename: result.filename };
-    } catch (err) {
-      if (err?.code === 'ERP_SESSION_EXPIRED') {
-        await this.sessionStore.deleteSession(uid, effectiveSessionId);
-        await this.cache.invalidateUser(uid);
-      }
-      throw err;
-    }
-  }
-
-  async getTimetable({ uid, sessionId, termId, startDate, endDate, refresh = false }) {
-    return this._executeWithSession({
-      uid,
-      sessionId,
-      resourceKey: `timetable_v2:${termId || 'active'}:${startDate || 'term'}:${endDate || 'term'}`,
-      ttlSeconds: 300,
-      refresh,
-      fetcher: (upstreamSession) =>
-        this.client.fetchTimetable({ upstreamSession, termId, startDate, endDate }),
-      normalizer: (raw) => normalizeTimetableResponse(raw),
-    });
-  }
-
-  async getBulletinBoard({ uid, sessionId, limit = 30, offset = 0, refresh = false }) {
-    const safeLimit = Math.min(Math.max(Number(limit) || 30, 1), 100);
-    const safeOffset = Math.max(Number(offset) || 0, 0);
-    return this._executeWithSession({
-      uid,
-      sessionId,
-      resourceKey: `bulletin:${safeLimit}:${safeOffset}`,
-      ttlSeconds: 180,
-      refresh,
-      fetcher: (upstreamSession) =>
-        this.client.fetchBulletinBoard({ upstreamSession, limit: safeLimit, offset: safeOffset }),
-      normalizer: (raw) => normalizeBulletinBoardResponse(raw),
-    });
-  }
-
-  async getQuizzes({ uid, sessionId, termId, refresh = false }) {
-    return this._executeWithSession({
-      uid,
-      sessionId,
-      resourceKey: `quizzes_v2:${termId || 'all'}`,
-      ttlSeconds: 300,
-      refresh,
-      fetcher: (upstreamSession) => this.client.fetchQuizzes({ upstreamSession, termId }),
-      normalizer: (raw) => normalizeQuizzesResponse(raw),
-    });
-  }
-
-  async getBulletinAttachment({ uid, sessionId, id, name }) {
-    const { effectiveSessionId, record } = await this._requireSession(uid, sessionId);
-
-    // Enforce student-specific ownership: verify attachment exists in student's own bulletin posts.
-    const bulletin = await this.getBulletinBoard({ uid, sessionId: effectiveSessionId, limit: 50, offset: 0 });
-    const ownsAttachment = bulletin.posts.some((post) =>
-      post.attachments.some((att) => att.downloadable && att.id === String(id))
-    );
-    if (!ownsAttachment) {
-      throw new ErpClientError('Bulletin attachment not found for your account.', {
-        status: 404,
-        code: 'ERP_DOCUMENT_NOT_FOUND',
-      });
-    }
-
-    try {
-      const result = await this.client.fetchBulletinAttachment({
-        upstreamSession: record.upstream,
-        id,
-        name,
-      });
-      await this.sessionStore.touchSession(
-        uid,
-        effectiveSessionId,
-        result.updatedUpstreamSession || record.upstream
-      );
-      return {
-        buffer: result.buffer,
-        contentType: result.contentType,
-        filename: result.filename,
-      };
     } catch (err) {
       if (err?.code === 'ERP_SESSION_EXPIRED') {
         await this.sessionStore.deleteSession(uid, effectiveSessionId);

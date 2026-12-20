@@ -18,6 +18,7 @@ const worker = new Worker(
 );
 
 worker.on('completed', (job) => logger.info('[NotifyWorker] completed', { jobId: job.id }));
+worker.on('error', (err) => logger.error('[NotifyWorker] Worker error', { error: err.message }));
 worker.on('failed', (job, err) => {
   logger.error('[NotifyWorker] failed', { jobId: job?.id });
   try {
