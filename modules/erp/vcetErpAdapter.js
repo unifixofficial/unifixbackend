@@ -1069,24 +1069,58 @@ class VcetErpAdapter {
     const m = Number.isInteger(Number(month)) ? Number(month) : now.getMonth() + 1;
     const y = Number.isInteger(Number(year)) ? Number(year) : now.getFullYear();
 
-    const [announcements, unreadArr, messages, cal] = await Promise.all([
-      this._fetchAuthedJson(baseUrl, '/stu_getStudentAnnouncement.json', jar).catch(() => []),
-      this._fetchAuthedJson(baseUrl, '/stu_getUnreadStudentAnnouncement.json', jar).catch(() => []),
-      this._fetchAuthedJson(baseUrl, '/stu_getStudentMessage.json', jar).catch(() => []),
-      this._fetchAuthedJson(
-        baseUrl,
-        `/stu_loadEventsForStudentAcademic.json?nextPrevToday=0&month=${m - 1}&year=${y}&teachingPlanStartDate=&teachingPlanEndDate=`,
-        jar,
-        { method: 'POST' }
-      ).catch(() => ({})),
+    const [batchCap, termsResult] = await Promise.all([
+      this._fetchAuthedJson(baseUrl, '/stu_getBachSemesterCapacityBySesson.json', jar, {
+        method: 'POST',
+      }).catch(() => []),
+      this.fetchTerms({ baseUrl, upstreamSession }).catch(() => ({ terms: [] })),
     ]);
 
+    const terms = Array.isArray(termsResult?.terms) ? termsResult.terms : [];
+    const targetMonthKey = `${y}-${String(m).padStart(2, '0')}`;
+    const matchingTerm = terms.find((t) => {
+      const sKey = parseJunoAttendanceDateKey(t.teachingStartDate);
+      const eKey = parseJunoAttendanceDateKey(t.teachingEndDate);
+      if (!sKey || !eKey) return false;
+      return targetMonthKey >= sKey.slice(0, 7) && targetMonthKey <= eKey.slice(0, 7);
+    });
+
+    const formatTermDate = (raw) => {
+      const key = parseJunoAttendanceDateKey(raw);
+      if (!key) return '';
+      const [ky, km, kd] = key.split('-').map(Number);
+      return formatJunoCalendarDate(new Date(ky, km - 1, kd));
+    };
+
+    const capRow = Array.isArray(batchCap) && batchCap[0] ? batchCap[0] : null;
+    const teachingPlanStartDate =
+      (matchingTerm ? formatTermDate(matchingTerm.teachingStartDate) : '') ||
+      (capRow?.teachingPlanStartDate ? String(capRow.teachingPlanStartDate) : '');
+    const teachingPlanEndDate =
+      (matchingTerm ? formatTermDate(matchingTerm.teachingEndDate) : '') ||
+      (capRow?.teachingPlanEndDate ? String(capRow.teachingPlanEndDate) : '');
+
+    const query = new URLSearchParams({
+      nextPrevToday: '0',
+      month: String(m - 1),
+      year: String(y),
+      teachingPlanStartDate,
+      teachingPlanEndDate,
+    });
+
+    const cal = await this._fetchAuthedJson(
+      baseUrl,
+      `/stu_loadEventsForStudentAcademic.json?${query.toString()}`,
+      jar,
+      { method: 'POST' }
+    ).catch(() => ({}));
+
     return {
-      unreadAnnouncementsCount: Array.isArray(unreadArr) ? unreadArr[0]?.count ?? 0 : 0,
-      announcements: Array.isArray(announcements) ? announcements : [],
-      messages: Array.isArray(messages) ? messages : [],
       calendarMonth: m,
       calendarYear: y,
+      teachingPlanStartDate,
+      teachingPlanEndDate,
+      terms: Array.isArray(termsResult?.terms) ? termsResult.terms : [],
       events: Array.isArray(cal?.events) ? cal.events : [],
       updatedUpstreamSession: { ...upstreamSession, cookies: jar.toObject() },
     };
@@ -1263,7 +1297,6 @@ class VcetErpAdapter {
       attPctRaw,
       subjCountRaw,
       assignSummary,
-      unreadArr,
       latestResult,
       assignResult,
     ] = await Promise.all([
@@ -1271,7 +1304,6 @@ class VcetErpAdapter {
       this._fetchAuthedJson(baseUrl, '/stu_getStudentAttendancePercentageSP.json', jar).catch(() => null),
       this._fetchAuthedJson(baseUrl, '/stu_getCurrentSubjectCount.json', jar).catch(() => null),
       this._fetchAuthedJson(baseUrl, '/stu_getStudentAssignments_SB_SS.json', jar).catch(() => null),
-      this._fetchAuthedJson(baseUrl, '/stu_getUnreadStudentAnnouncement.json', jar).catch(() => null),
       latestResultPromise,
       assignmentsPromise,
     ]);
@@ -1305,7 +1337,6 @@ class VcetErpAdapter {
       latestResultExam: latestResult.latestResultExam,
       latestResultDeclarationDate: latestResult.latestResultDeclarationDate,
       pendingAssignmentsCount,
-      unreadAnnouncementsCount: Array.isArray(unreadArr) ? unreadArr[0]?.count ?? 0 : 0,
       upcomingAssignments: assignResult.upcomingAssignments,
       updatedUpstreamSession: {
         ...upstreamSession,
@@ -1550,7 +1581,11 @@ class VcetErpAdapter {
     });
     const res = await this._fetch(
       `${baseUrl}/stu_download.json?${query.toString()}`,
-      { method: 'GET', headers: { Accept: 'application/pdf,application/octet-stream,*/*' } },
+      {
+        method: 'GET',
+        headers: { Accept: 'application/pdf,application/octet-stream,*/*' },
+        timeoutMs: 30000,
+      },
       jar
     );
 

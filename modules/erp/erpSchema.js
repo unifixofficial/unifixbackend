@@ -47,6 +47,10 @@ const billParamsSchema = Joi.object({
   studentBillId: Joi.string().trim().pattern(/^[0-9a-fA-F_-]{8,64}$/).required(),
 });
 
+const billQuerySchema = Joi.object({
+  billNo: Joi.string().trim().max(80).optional(),
+});
+
 const timetableQuerySchema = Joi.object({
   termId: Joi.string().trim().pattern(/^[0-9a-zA-Z_-]{1,32}$/).optional(),
   startDate: Joi.string().isoDate().optional(),
@@ -74,6 +78,7 @@ module.exports = {
   subjectParamsSchema,
   attendanceLogsParamsSchema,
   billParamsSchema,
+  billQuerySchema,
   timetableQuerySchema,
   bulletinQuerySchema,
   bulletinAttachmentQuerySchema,

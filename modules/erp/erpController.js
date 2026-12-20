@@ -162,6 +162,22 @@ function createErpController(service = defaultService) {
       }
     },
 
+    getResultPdf: async (req, res) => {
+      try {
+        const { buffer, filename } = await service.getResultPdf({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          examScheduleId: req.query?.examScheduleId,
+        });
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+        res.setHeader('Content-Length', String(buffer.length));
+        return res.status(200).send(buffer);
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
     getAssignments: async (req, res) => {
       try {
         const data = await service.getAssignments({
@@ -210,6 +226,7 @@ function createErpController(service = defaultService) {
           uid: req.user.uid,
           sessionId: extractErpSessionId(req),
           studentBillId: req.params.studentBillId,
+          billNo: req.query?.billNo,
         });
         res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Content-Disposition', `inline; filename="${filename}"`);

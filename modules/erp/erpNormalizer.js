@@ -253,6 +253,7 @@ function normalizeResultsResponse(raw = {}, syncedAt = new Date().toISOString())
     pointer: toNullableNumber(r.Pointer),
     creditPoint: toNullableNumber(r.creditPoint),
     earnedCredit: toNullableNumber(r.earnedCredit),
+    creditGrade: toNullableNumber(r.cg),
     status: toCleanString(r.status || r.resultStatus),
   }));
 
@@ -276,9 +277,18 @@ function normalizeResultsResponse(raw = {}, syncedAt = new Date().toISOString())
     selectedSchedule: raw.selectedSchedule || schedules[0] || null,
     isHeld: Boolean(raw.isHeld),
     heldMessage: toCleanString(raw.heldMessage),
+    student: rows.length
+      ? {
+          studentName: toCleanString(first.studentName),
+          motherName: toCleanString(first.motherName),
+          seatNo: toCleanString(first.seatNo),
+          programName: toCleanString(first.programName),
+        }
+      : null,
     summary: rows.length
       ? {
           studentName: toCleanString(first.studentName),
+          motherName: toCleanString(first.motherName),
           seatNo: toCleanString(first.seatNo),
           programName: toCleanString(first.programName),
           sgpa: toNullableNumber(first.sgpa),
@@ -287,6 +297,8 @@ function normalizeResultsResponse(raw = {}, syncedAt = new Date().toISOString())
           obtainedMarks: toNullableNumber(first.sgpaObtainedMarks),
           outOfMarks: toNullableNumber(first.outOff),
           creditsTotal: toNullableNumber(first.sgpaCreditPointTotal),
+          totalCredits: toNullableNumber(first.sgpaCreditPointTotal),
+          totalCreditGrade: toNullableNumber(first.cgTotal),
           creditsEarned: toNullableNumber(first.sgpaEarnedPointsTotal),
           status: toCleanString(first.resultStatus || first.status),
         }
@@ -413,38 +425,98 @@ function normalizeTransactionsResponse(raw = [], syncedAt = new Date().toISOStri
   };
 }
 
+function classifyCalendarEvent(title) {
+  const lower = String(title || '').toLowerCase();
+  if (lower.includes('weekly off') || lower.includes('week off')) {
+    return 'weekly_off';
+  }
+  if (
+    lower.includes('exam') ||
+    lower.includes('viva') ||
+    lower.includes('commencement') ||
+    lower.includes('orientation') ||
+    lower.includes('induction') ||
+    lower.includes('submission') ||
+    lower.includes('practical') ||
+    lower.includes('term') ||
+    lower.includes('academic')
+  ) {
+    return 'academic';
+  }
+  return 'holiday';
+}
+
 function normalizeUpdatesResponse(raw = {}, syncedAt = new Date().toISOString()) {
-  const announcements = (Array.isArray(raw.announcements) ? raw.announcements : []).map((a, idx) => ({
-    id: String(a.announcementId ?? a.id ?? idx),
-    title: toCleanString(a.title ?? a.subject ?? a.announcementTitle, 'Announcement'),
-    body: toCleanString(a.description ?? a.message ?? a.announcementDesc, ''),
-    date: toCleanString(a.date ?? a.createdDate ?? a.publishedDate),
-    postedBy: toCleanString(a.postedBy ?? a.facultyName),
-  }));
+  const rawEvents = Array.isArray(raw.events) ? raw.events : [];
+  const rawTerms = Array.isArray(raw.terms) ? raw.terms : [];
 
-  const messages = (Array.isArray(raw.messages) ? raw.messages : []).map((m, idx) => ({
-    id: String(m.messageId ?? m.id ?? idx),
-    title: toCleanString(m.subject ?? m.title, 'Message'),
-    body: toCleanString(m.message ?? m.description, ''),
-    date: toCleanString(m.date ?? m.sentDate),
-    sender: toCleanString(m.senderName ?? m.from),
-  }));
+  const events = rawEvents
+    .map((e, idx) => {
+      if (!e || typeof e !== 'object') return null;
+      const title = toCleanString(e.eventName ?? e.title, 'Academic Event');
+      const startDate = toCleanString(e.startDate);
+      const endDate = toCleanString(e.endDate) || startDate;
+      const category = classifyCalendarEvent(title);
+      return {
+        id: String(e.eventId ?? idx),
+        title,
+        startDate,
+        endDate,
+        color: toCleanString(e.color),
+        category,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => String(a.startDate || '').localeCompare(String(b.startDate || '')));
 
-  const events = (Array.isArray(raw.events) ? raw.events : []).map((e, idx) => ({
-    id: String(e.eventId ?? idx),
-    title: toCleanString(e.eventName ?? e.title, 'Academic Event'),
-    startDate: toCleanString(e.startDate),
-    endDate: toCleanString(e.endDate),
-    color: toCleanString(e.color),
+  const byDate = {};
+  for (const ev of events) {
+    if (!ev.startDate || !/^\d{4}-\d{2}-\d{2}$/.test(ev.startDate)) continue;
+    const endStr = ev.endDate && /^\d{4}-\d{2}-\d{2}$/.test(ev.endDate) ? ev.endDate : ev.startDate;
+    const startMs = Date.parse(`${ev.startDate}T00:00:00Z`);
+    const endMs = Date.parse(`${endStr}T00:00:00Z`);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) continue;
+    // Cap span at 60 days as a safety guard against malformed ranges.
+    const maxDays = Math.min(60, Math.round((endMs - startMs) / 86400000));
+    for (let d = 0; d <= maxDays; d++) {
+      const cur = new Date(startMs + d * 86400000);
+      const key = cur.toISOString().slice(0, 10);
+      if (!byDate[key]) byDate[key] = [];
+      byDate[key].push(ev);
+    }
+  }
+
+  let weeklyOffCount = 0;
+  let holidayCount = 0;
+  let academicCount = 0;
+  for (const ev of events) {
+    if (ev.category === 'weekly_off') weeklyOffCount++;
+    else if (ev.category === 'academic') academicCount++;
+    else holidayCount++;
+  }
+
+  const terms = rawTerms.map((t) => ({
+    termId: toCleanString(t.semesterId || ''),
+    termName: toCleanString(t.terms2Name || t.termName || ''),
+    isCurrent: Boolean(t.terms2Status),
+    teachingStartDate: toCleanString(t.teachingStartDate || ''),
+    teachingEndDate: toCleanString(t.teachingEndDate || ''),
   }));
 
   return {
-    unreadAnnouncementsCount: toSafeNumber(raw.unreadAnnouncementsCount),
-    announcements,
-    messages,
     calendarMonth: raw.calendarMonth ?? null,
     calendarYear: raw.calendarYear ?? null,
+    teachingPlanStartDate: toCleanString(raw.teachingPlanStartDate),
+    teachingPlanEndDate: toCleanString(raw.teachingPlanEndDate),
+    terms,
     events,
+    byDate,
+    summary: {
+      totalEvents: events.length,
+      weeklyOffCount,
+      holidayCount,
+      academicCount,
+    },
     lastSyncedAt: syncedAt,
   };
 }
@@ -501,7 +573,6 @@ function normalizeOverviewResponse(raw = {}, syncedAt = new Date().toISOString()
       latestResultExam: toCleanString(raw.latestResultExam),
       latestResultDeclarationDate: toCleanString(raw.latestResultDeclarationDate),
       pendingAssignmentsCount: toSafeNumber(raw.pendingAssignmentsCount),
-      unreadAnnouncementsCount: toSafeNumber(raw.unreadAnnouncementsCount),
     },
     upcomingAssignments: Array.isArray(raw.upcomingAssignments) ? raw.upcomingAssignments : [],
     availableFeatures: {

@@ -17,6 +17,7 @@ const {
   normalizeTimetableResponse,
   normalizeBulletinBoardResponse,
 } = require('./erpNormalizer');
+const { buildResultPdfBuffer } = require('./erpResultPdf');
 
 /**
  * Modular, read-only ERP service coordinating feature flags, isolated session
@@ -303,12 +304,27 @@ class ErpService {
     return this._executeWithSession({
       uid,
       sessionId,
-      resourceKey: `results:v2:${examScheduleId || 'latest'}`,
+      resourceKey: `results:v3:${examScheduleId || 'latest'}`,
       ttlSeconds: 600,
       refresh,
       fetcher: (upstreamSession) => this.client.fetchResults({ upstreamSession, examScheduleId }),
       normalizer: (raw) => normalizeResultsResponse(raw),
     });
+  }
+
+  async getResultPdf({ uid, sessionId, examScheduleId }) {
+    const result = await this.getResults({ uid, sessionId, examScheduleId });
+    if (!result?.selectedSchedule || result.isHeld || !Array.isArray(result.subjects) || result.subjects.length === 0) {
+      throw new ErpClientError('Result PDF is not available for this examination yet.', {
+        status: 404,
+        code: 'ERP_RESULT_PDF_UNAVAILABLE',
+      });
+    }
+    const buffer = buildResultPdfBuffer(result);
+    const safeExam = String(result.selectedSchedule.examName || 'Result').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safeSem = String(result.selectedSchedule.semesterName || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const filename = `VCET_Result_${safeExam}${safeSem ? `_Sem_${safeSem}` : ''}.pdf`;
+    return { buffer, filename };
   }
 
   async getAssignments({ uid, sessionId, termId, refresh = false }) {
@@ -352,13 +368,19 @@ class ErpService {
     });
   }
 
-  async getFeeReceiptPdf({ uid, sessionId, studentBillId }) {
+  async getFeeReceiptPdf({ uid, sessionId, studentBillId, billNo }) {
     const { effectiveSessionId, record } = await this._requireSession(uid, sessionId);
 
-    // Ensure the requested studentBillId belongs to this authenticated student's own fee bills.
-    const fees = await this.getFees({ uid, sessionId: effectiveSessionId });
-    const ownsBill = fees.receipts.some((r) => r.studentBillId === String(studentBillId));
-    if (!ownsBill) {
+    // Ensure the requested receipt belongs to this authenticated student's own fee bills.
+    // JUNO encrypts studentBillId per upstream JSESSIONID, so if session renewed or client
+    // holds a cached ID, resolve the current session's studentBillId by billNo.
+    let fees = await this.getFees({ uid, sessionId: effectiveSessionId });
+    let matched = fees.receipts.find((r) => r.studentBillId === String(studentBillId));
+    if (!matched && billNo) {
+      fees = await this.getFees({ uid, sessionId: effectiveSessionId, refresh: true });
+      matched = fees.receipts.find((r) => r.billNo === String(billNo));
+    }
+    if (!matched) {
       throw new ErpClientError('Fee receipt not found for your account.', {
         status: 404,
         code: 'ERP_RECEIPT_NOT_FOUND',
@@ -368,7 +390,7 @@ class ErpService {
     try {
       const result = await this.client.fetchReceiptPdf({
         upstreamSession: record.upstream,
-        studentBillId,
+        studentBillId: matched.studentBillId,
       });
       await this.sessionStore.touchSession(
         uid,
@@ -460,7 +482,7 @@ class ErpService {
     return this._executeWithSession({
       uid,
       sessionId,
-      resourceKey: `updates:${y}-${m}`,
+      resourceKey: `calendar_v3:${y}-${m}`,
       ttlSeconds: 300,
       refresh,
       fetcher: (upstreamSession) => this.client.fetchUpdates({ upstreamSession, month: m, year: y }),

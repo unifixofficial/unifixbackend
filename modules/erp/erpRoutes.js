@@ -14,6 +14,7 @@ const {
   subjectParamsSchema,
   attendanceLogsParamsSchema,
   billParamsSchema,
+  billQuerySchema,
   timetableQuerySchema,
   bulletinQuerySchema,
   bulletinAttachmentQuerySchema,
@@ -56,9 +57,16 @@ router.get(
 router.get('/subjects', erpLimiter, validateQuery(termQuerySchema), erpController.getSubjects);
 router.get('/syllabus/:subjectId', erpLimiter, validateParams(subjectParamsSchema), erpController.getSyllabus);
 router.get('/results', erpLimiter, validateQuery(resultsQuerySchema), erpController.getResults);
+router.get('/results/pdf', erpLimiter, validateQuery(resultsQuerySchema), erpController.getResultPdf);
 router.get('/assignments', erpLimiter, validateQuery(termQuerySchema), erpController.getAssignments);
 router.get('/fees', erpLimiter, erpController.getFees);
-router.get('/fees/receipt/:studentBillId', erpLimiter, validateParams(billParamsSchema), erpController.getFeeReceiptPdf);
+router.get(
+  '/fees/receipt/:studentBillId',
+  erpLimiter,
+  validateParams(billParamsSchema),
+  validateQuery(billQuerySchema),
+  erpController.getFeeReceiptPdf
+);
 router.get('/transactions', erpLimiter, validateQuery(transactionsQuerySchema), erpController.getTransactions);
 router.get('/updates', erpLimiter, validateQuery(updatesQuerySchema), erpController.getUpdates);
 router.get('/profile', erpLimiter, erpController.getProfile);

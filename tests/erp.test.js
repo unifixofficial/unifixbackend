@@ -689,3 +689,76 @@ test('normalizeBulletinBoardResponse decodes HTML, sorts descending, and maps ph
   assert.strictEqual(result.posts[0].attachments.length, 1);
   assert.strictEqual(result.posts[0].attachments[0].isPdf, true);
 });
+
+test('normalizeUpdatesResponse categorizes holidays, weekly offs, and academic events into byDate', () => {
+  const { normalizeUpdatesResponse } = require('../modules/erp/erpNormalizer');
+
+  const result = normalizeUpdatesResponse({
+    calendarMonth: 12,
+    calendarYear: 2026,
+    teachingPlanStartDate: 'Jul 01,2026',
+    teachingPlanEndDate: 'Dec 31,2026',
+    events: [
+      { eventId: 1, eventName: 'Weekly Off', startDate: '2026-12-20', endDate: '2026-12-20' },
+      { eventId: 2, eventName: 'Ganesh Chaturthi', startDate: '2026-09-14', endDate: '2026-09-14' },
+      { eventId: 3, eventName: 'Semester Exam Commencement', startDate: '2026-11-16', endDate: '2026-11-17' },
+    ],
+  });
+
+  assert.strictEqual(result.summary.totalEvents, 3);
+  assert.strictEqual(result.summary.weeklyOffCount, 1);
+  assert.strictEqual(result.summary.holidayCount, 1);
+  assert.strictEqual(result.summary.academicCount, 1);
+  assert.strictEqual(result.byDate['2026-12-20'][0].category, 'weekly_off');
+  assert.strictEqual(result.byDate['2026-09-14'][0].category, 'holiday');
+  assert.strictEqual(result.byDate['2026-11-16'][0].category, 'academic');
+  assert.strictEqual(result.byDate['2026-11-17'][0].category, 'academic');
+});
+
+test('buildResultPdfBuffer generates valid A4 landscape PDF with unofficial copy notice', () => {
+  const { buildResultPdfBuffer } = require('../modules/erp/erpResultPdf');
+
+  const buf = buildResultPdfBuffer({
+    selectedSchedule: { examName: 'NOV-2026', semesterName: 'V' },
+    student: {
+      studentName: 'Test Student',
+      motherName: 'Mother Name',
+      seatNo: 'S123456',
+      programName: 'Computer Engineering',
+    },
+    summary: {
+      sgpa: 8.08,
+      cgpa: 7.91,
+      percentage: 74.3,
+      obtainedMarks: 613,
+      outOfMarks: 825,
+      totalCredits: 24,
+      totalCreditGrade: 194,
+      status: 'PASS',
+    },
+    subjects: [
+      {
+        subjectCode: '2115111',
+        subjectName: 'SOFTWARE ENGINEERING',
+        internalMax: 40,
+        externalMax: 60,
+        internalMarks: 36,
+        externalMarks: 45,
+        totalMarks: 81,
+        creditPoint: 3,
+        grade: 'A+',
+        pointer: 9,
+        creditGrade: 27,
+      },
+    ],
+  });
+
+  const text = buf.toString('ascii');
+  assert.ok(text.startsWith('%PDF-1.4'));
+  assert.ok(text.includes('%%EOF'));
+  assert.ok(text.includes('UNOFFICIAL RESULT COPY'));
+  assert.ok(text.includes('Test Student'));
+  assert.ok(text.includes('SOFTWARE ENGINEERING'));
+  assert.ok(text.includes('SGPA: 8.08'));
+  assert.ok(text.includes('Result: PASS'));
+});
