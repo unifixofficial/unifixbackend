@@ -1108,80 +1108,76 @@ class VcetErpAdapter {
 
   async fetchProfilePhoto({ baseUrl, upstreamSession }) {
     const jar = this._requireJar(upstreamSession);
-    const res = await this._fetch(
-      `${baseUrl}/restApi/getStudentProfileImageById.png`,
-      { method: 'GET', headers: { Accept: 'image/*' } },
-      jar
-    );
-
-    if (isLoginRedirect(res, baseUrl) || res.status === 401 || res.status === 403) {
-      throw new ErpClientError('Your VCET ERP session has expired. Please sign in to ERP again.', {
-        status: 401,
-        code: 'ERP_SESSION_EXPIRED',
-      });
-    }
-
-    const updatedUpstreamSession = {
-      ...upstreamSession,
-      cookies: jar.toObject(),
-    };
-
-    if (!res.ok) {
-      return {
-        hasPhoto: false,
-        photoDataUrl: null,
-        mimeType: null,
-        updatedUpstreamSession,
-      };
-    }
-
-    const buf = Buffer.from(await res.arrayBuffer());
+    const endpoints = [
+      '/getStudentProfileImage.json',
+      '/restApi/getStudentProfileImageById.png',
+    ];
     const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
-    if (buf.length < 16 || buf.length > MAX_PHOTO_BYTES) {
-      return {
-        hasPhoto: false,
-        photoDataUrl: null,
-        mimeType: null,
-        updatedUpstreamSession,
-      };
-    }
 
-    // Detect real MIME type from magic bytes (JUNO returns JPEG bytes with image/png header).
-    let mimeType = null;
-    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-      mimeType = 'image/jpeg';
-    } else if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-      mimeType = 'image/png';
-    } else if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
-      mimeType = 'image/gif';
-    } else if (
-      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-      buf.subarray(8, 12).toString('ascii') === 'WEBP'
-    ) {
-      mimeType = 'image/webp';
-    }
+    for (const endpoint of endpoints) {
+      const res = await this._fetch(
+        `${baseUrl}${endpoint}`,
+        { method: 'GET', headers: { Accept: 'image/*' } },
+        jar
+      );
 
-    if (!mimeType) {
-      const prefix = buf.subarray(0, 256).toString('utf8');
-      if (prefix.includes('login.htm') || prefix.includes('LoginPageApp')) {
+      if (isLoginRedirect(res, baseUrl) || res.status === 401 || res.status === 403) {
         throw new ErpClientError('Your VCET ERP session has expired. Please sign in to ERP again.', {
           status: 401,
           code: 'ERP_SESSION_EXPIRED',
         });
       }
+
+      if (!res.ok) continue;
+
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length < 16 || buf.length > MAX_PHOTO_BYTES) continue;
+
+      // Detect real MIME type from magic bytes (JUNO returns JPEG bytes with image/png or application/json header).
+      let mimeType = null;
+      if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+        mimeType = 'image/jpeg';
+      } else if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+        mimeType = 'image/png';
+      } else if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+        mimeType = 'image/gif';
+      } else if (
+        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buf.subarray(8, 12).toString('ascii') === 'WEBP'
+      ) {
+        mimeType = 'image/webp';
+      }
+
+      if (!mimeType) {
+        const prefix = buf.subarray(0, 256).toString('utf8');
+        if (prefix.includes('login.htm') || prefix.includes('LoginPageApp')) {
+          throw new ErpClientError('Your VCET ERP session has expired. Please sign in to ERP again.', {
+            status: 401,
+            code: 'ERP_SESSION_EXPIRED',
+          });
+        }
+        continue;
+      }
+
       return {
-        hasPhoto: false,
-        photoDataUrl: null,
-        mimeType: null,
-        updatedUpstreamSession,
+        hasPhoto: true,
+        photoDataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
+        mimeType,
+        updatedUpstreamSession: {
+          ...upstreamSession,
+          cookies: jar.toObject(),
+        },
       };
     }
 
     return {
-      hasPhoto: true,
-      photoDataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
-      mimeType,
-      updatedUpstreamSession,
+      hasPhoto: false,
+      photoDataUrl: null,
+      mimeType: null,
+      updatedUpstreamSession: {
+        ...upstreamSession,
+        cookies: jar.toObject(),
+      },
     };
   }
 
@@ -1399,6 +1395,323 @@ class VcetErpAdapter {
         ...upstreamSession,
         cookies: jar.toObject(),
       },
+    };
+  }
+
+  async fetchDocuments({ baseUrl, upstreamSession, categoryId = '0' }) {
+    const jar = this._requireJar(upstreamSession);
+    const catId = String(categoryId || '0');
+
+    const [
+      officeRequests,
+      officeDocTypes,
+      dmsCategoryContents,
+      dmsShared,
+      dmsUploaded,
+      termsResult,
+    ] = await Promise.all([
+      this._fetchAuthedJson(baseUrl, '/stu_getStudentOfficeDocRequests.json', jar).catch(() => []),
+      this._fetchAuthedJson(baseUrl, '/stu_getStudentOfficeDocTypes.json', jar).catch(() => []),
+      this._fetchAuthedJson(
+        baseUrl,
+        `/stu_getCategoriesUploadedAndTextFileByParentCategory.json?categoryId=${encodeURIComponent(catId)}`,
+        jar,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+          body: new URLSearchParams({
+            categoryId: catId,
+            fileMap: '',
+            searchTagTxt: '',
+            search_flag: 'false',
+            canEdit: 'false',
+          }).toString(),
+        }
+      ).catch(() => ({ folders: [], textFiles: [], uploadedFiles: [] })),
+      this._fetchAuthedJson(baseUrl, '/stu_getSharedDocumentCategory.json', jar).catch(() => []),
+      this._fetchAuthedJson(
+        baseUrl,
+        `/stu_getUploadedDocumentAjax.json?categoryid=${encodeURIComponent(catId)}`,
+        jar
+      ).catch(() => []),
+      this.fetchTerms({ baseUrl, upstreamSession }).catch(() => ({ terms: [] })),
+    ]);
+
+    return {
+      categoryId: catId,
+      officeRequests: Array.isArray(officeRequests) ? officeRequests : [],
+      officeDocTypes: Array.isArray(officeDocTypes) ? officeDocTypes : [],
+      dmsContents:
+        dmsCategoryContents && typeof dmsCategoryContents === 'object'
+          ? dmsCategoryContents
+          : { folders: [], textFiles: [], uploadedFiles: [] },
+      dmsShared: Array.isArray(dmsShared) ? dmsShared : [],
+      dmsUploaded: Array.isArray(dmsUploaded) ? dmsUploaded : [],
+      terms: Array.isArray(termsResult?.terms) ? termsResult.terms : [],
+      updatedUpstreamSession: { ...upstreamSession, cookies: jar.toObject() },
+    };
+  }
+
+  async fetchDocumentFile({ baseUrl, upstreamSession, source, docId, type = 'UPLOADED', name = 'document.pdf' }) {
+    const jar = this._requireJar(upstreamSession);
+
+    const path =
+      source === 'office'
+        ? `/stu_printOfficeLetterPDF.json?studentofficedocformatId=${encodeURIComponent(String(docId))}`
+        : `/stu_download.json?${new URLSearchParams({
+            id: String(docId),
+            type: String(type || 'UPLOADED'),
+            name: String(name || 'document.pdf'),
+          }).toString()}`;
+
+    const res = await this._fetch(
+      `${baseUrl}${path}`,
+      { method: 'GET', headers: { Accept: 'application/pdf,application/octet-stream,*/*' } },
+      jar
+    );
+
+    if (isLoginRedirect(res, baseUrl) || res.status === 401 || res.status === 403) {
+      throw new ErpClientError('Your VCET ERP session has expired. Please sign in to ERP again.', {
+        status: 401,
+        code: 'ERP_SESSION_EXPIRED',
+      });
+    }
+
+    if (!res.ok) {
+      throw new ErpClientError('Document file is not available from VCET ERP.', {
+        status: 404,
+        code: 'ERP_DOCUMENT_NOT_FOUND',
+      });
+    }
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length) {
+      throw new ErpClientError('Document file is empty or not yet generated.', {
+        status: 404,
+        code: 'ERP_DOCUMENT_NOT_FOUND',
+      });
+    }
+
+    const prefix = buf.subarray(0, 128).toString('utf8');
+    if (prefix.includes('login.htm') || prefix.includes('<html') || prefix.includes('<!DOCTYPE')) {
+      if (prefix.includes('login.htm') || prefix.includes('LoginPageApp')) {
+        throw new ErpClientError('Your VCET ERP session has expired. Please sign in to ERP again.', {
+          status: 401,
+          code: 'ERP_SESSION_EXPIRED',
+        });
+      }
+      throw new ErpClientError('Document file is not available for download.', {
+        status: 404,
+        code: 'ERP_DOCUMENT_NOT_FOUND',
+      });
+    }
+
+    const isPdf = buf.subarray(0, 4).toString('ascii') === '%PDF';
+    const contentType = isPdf
+      ? 'application/pdf'
+      : res.headers.get('content-type') || 'application/octet-stream';
+    const safeName = String(name || (source === 'office' ? 'VCET_Office_Document.pdf' : 'VCET_Document.pdf'))
+      .replace(/[^a-zA-Z0-9._-]/g, '_');
+
+    return {
+      buffer: buf,
+      contentType,
+      filename: safeName,
+      updatedUpstreamSession: { ...upstreamSession, cookies: jar.toObject() },
+    };
+  }
+
+  async fetchHallTickets({ baseUrl, upstreamSession, examScheduleId }) {
+    const jar = this._requireJar(upstreamSession);
+
+    const [activeRaw, schedulesRaw] = await Promise.all([
+      this._fetchAuthedJson(baseUrl, '/stu_examHallTicketDetailsByCurrentDateBySp.json', jar).catch(() => []),
+      this._fetchAuthedJson(baseUrl, '/stu_getExamScheduleStudentSide.json', jar).catch(() => []),
+    ]);
+
+    const activeList = Array.isArray(activeRaw) ? activeRaw : [];
+    const scheduleList = Array.isArray(schedulesRaw) ? schedulesRaw : [];
+
+    // Build unified schedule list: active hall ticket schedules first, then past/upcoming exam schedules.
+    const seenIds = new Set();
+    const unified = [];
+    for (const item of activeList) {
+      const id = String(item.sheduleId || '');
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      unified.push({
+        examScheduleId: id,
+        examName: decodeJunoText(item.sheduleName || 'Exam'),
+        semesterId: String(item.studSemId || ''),
+        semesterName: '',
+        courseName: decodeJunoText(item.CourseName || ''),
+        isHandicapExam: item.ExamMakeupStatus === true || item.ExamMakeupStatus === 'true',
+        isActiveWindow: true,
+        examScheduleTimetableId: id,
+        universitySyllabusId: '',
+        resultDeclarationDate: '',
+      });
+    }
+
+    for (const sc of scheduleList) {
+      const id = String(sc.examScheduleTimetableId || sc.examScheduleId || '');
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      unified.push({
+        examScheduleId: id,
+        rawExamScheduleId: String(sc.examScheduleId || ''),
+        examName: decodeJunoText(sc.ExamName || 'Exam'),
+        semesterId: String(sc.semesterId || ''),
+        semesterName: decodeJunoText(sc.semesterName || ''),
+        courseName: '',
+        isHandicapExam: false,
+        isActiveWindow: false,
+        examScheduleTimetableId: String(sc.examScheduleTimetableId || ''),
+        universitySyllabusId: String(sc.universitySyllabusId || ''),
+        resultDeclarationDate: decodeJunoText(sc.resultDeclarationDate || ''),
+      });
+    }
+
+    const selected =
+      (examScheduleId
+        ? unified.find(
+            (s) =>
+              s.examScheduleId === String(examScheduleId) ||
+              s.rawExamScheduleId === String(examScheduleId)
+          )
+        : null) ||
+      unified[0] ||
+      null;
+
+    let hallTicketDetails = null;
+    if (selected && selected.examScheduleId && selected.semesterId) {
+      const details = await this._fetchAuthedJson(
+        baseUrl,
+        `/stu_getHallTicketByExamScheduleId.json?__examSchdId=${encodeURIComponent(
+          selected.examScheduleId
+        )}&studSemId=${encodeURIComponent(selected.semesterId)}`,
+        jar
+      ).catch(() => null);
+      if (Array.isArray(details) && details.length > 0) {
+        hallTicketDetails = details[0];
+      }
+    }
+
+    return {
+      schedules: unified,
+      selectedSchedule: selected,
+      hallTicketDetails,
+      activeWindowCount: activeList.length,
+      updatedUpstreamSession: { ...upstreamSession, cookies: jar.toObject() },
+    };
+  }
+
+  async fetchHallTicketPdf({
+    baseUrl,
+    upstreamSession,
+    examScheduleId,
+    examScheduleSyllabusId,
+    semesterId,
+    isHandicapExam = false,
+  }) {
+    const jar = this._requireJar(upstreamSession);
+    const endpoint = isHandicapExam
+      ? '/stuprintHallTicketByInstCourseIdForICCS.json'
+      : '/stu_stuprintHallTicketByInstCourseId.json';
+
+    const query = new URLSearchParams({
+      instCourseIdArray: '0',
+      __examSchdId: String(examScheduleId),
+      __examScheduleSyllabusId: String(examScheduleSyllabusId),
+      __semesterId: String(semesterId),
+    });
+
+    const buffer = await this._fetchAuthedPdf(baseUrl, `${endpoint}?${query.toString()}`, jar);
+    return {
+      buffer,
+      filename: `VCET_Hall_Ticket_${String(examScheduleId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16)}.pdf`,
+      updatedUpstreamSession: { ...upstreamSession, cookies: jar.toObject() },
+    };
+  }
+
+  async fetchTimetable({ baseUrl, upstreamSession, termId, startDate, endDate }) {
+    const jar = this._requireJar(upstreamSession);
+    const termsResult = await this.fetchTerms({ baseUrl, upstreamSession });
+    const terms = Array.isArray(termsResult?.terms) ? termsResult.terms : [];
+
+    const selectedTerm =
+      (termId
+        ? terms.find(
+            (t) =>
+              String(t.semesterId) === String(termId) ||
+              String(t.terms2) === String(termId)
+          )
+        : null) ||
+      terms.find((t) => t.terms2Status === true) ||
+      terms[terms.length - 1] ||
+      null;
+
+    const resolvedTermId = selectedTerm
+      ? String(selectedTerm.semesterId)
+      : termId
+      ? String(termId)
+      : '';
+
+    const toJunoDate = (val, fallbackDate) => {
+      if (val && /^\d{4}-\d{2}-\d{2}$/.test(String(val).trim())) {
+        const [y, m, d] = String(val).trim().split('-').map(Number);
+        return formatJunoCalendarDate(new Date(y, m - 1, d));
+      }
+      if (val && /^[A-Za-z]{3}\s+\d{1,2},\s*\d{4}$/.test(String(val).trim())) {
+        const parsed = parseJunoAttendanceDateKey(val);
+        if (parsed) {
+          const [y, m, d] = parsed.split('-').map(Number);
+          return formatJunoCalendarDate(new Date(y, m - 1, d));
+        }
+      }
+      return formatJunoCalendarDate(fallbackDate);
+    };
+
+    const now = new Date();
+    const defaultStart = selectedTerm?.teachingStartDate
+      ? selectedTerm.teachingStartDate
+      : new Date(now.getFullYear(), now.getMonth(), 1);
+    const defaultEnd = selectedTerm?.teachingEndDate
+      ? selectedTerm.teachingEndDate
+      : new Date(now.getFullYear(), now.getMonth() + 1, 0);
+
+    const formattedStart = toJunoDate(
+      startDate,
+      defaultStart instanceof Date ? defaultStart : new Date(now.getFullYear(), now.getMonth(), 1)
+    );
+    const formattedEnd = toJunoDate(
+      endDate,
+      defaultEnd instanceof Date ? defaultEnd : new Date(now.getFullYear(), now.getMonth() + 1, 0)
+    );
+
+    let lectures = [];
+    if (resolvedTermId) {
+      const query = new URLSearchParams({
+        startDate: formattedStart,
+        endDate: formattedEnd,
+        termId: resolvedTermId,
+      });
+      const rawLectures = await this._fetchAuthedJson(
+        baseUrl,
+        `/stu_getBetweenDatesTimetableForStudentSP.json?${query.toString()}`,
+        jar
+      );
+      lectures = Array.isArray(rawLectures) ? rawLectures : [];
+    }
+
+    return {
+      terms,
+      selectedTerm,
+      termId: resolvedTermId,
+      startDate: parseJunoAttendanceDateKey(formattedStart) || '',
+      endDate: parseJunoAttendanceDateKey(formattedEnd) || '',
+      lectures,
+      updatedUpstreamSession: { ...upstreamSession, cookies: jar.toObject() },
     };
   }
 

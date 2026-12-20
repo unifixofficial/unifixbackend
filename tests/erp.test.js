@@ -550,3 +550,226 @@ test('ErpService.getStatus restores sessions, preserves on network outage, and c
   assert.strictEqual(afterExpiry.reason, 'ERP_SESSION_EXPIRED');
   assert.strictEqual(await store.getSession('u1', erpSessionId), null);
 });
+
+test('normalizeDocumentsResponse and normalizeHallTicketsResponse handle live and empty shapes', () => {
+  const { normalizeDocumentsResponse, normalizeHallTicketsResponse } = require('../modules/erp/erpNormalizer');
+
+  const docs = normalizeDocumentsResponse({
+    officeRequests: [
+      {
+        studentOfficeDocId: '101',
+        studentofficedocformatId: 'FMT-1',
+        documentTypeName: 'Bonafide Certificate',
+        status: 'Approved',
+        academicYear: '2025-26',
+        requestDate: '2026-02-10',
+      },
+    ],
+    dmsContents: {
+      folders: [{ categoryId: '55', categoryName: 'Marksheets' }],
+      uploadedFiles: [{ eDocPathId: 'DOC-9', name: 'Sem3_Marksheet.pdf', academicYear: '2025-26' }],
+      textFiles: [],
+    },
+    dmsShared: [{ path: [], documents: [{ documentPathId: 'SH-1', name: 'Circular.pdf' }] }],
+    terms: [{ semesterName: 'Semester IV' }],
+  });
+
+  assert.strictEqual(docs.summary.totalDocuments, 3);
+  assert.strictEqual(docs.summary.officeRequestsCount, 1);
+  assert.strictEqual(docs.summary.dmsFilesCount, 1);
+  assert.strictEqual(docs.summary.sharedFilesCount, 1);
+  assert.strictEqual(docs.folders.length, 1);
+  assert.strictEqual(docs.documents[0].downloadable, true);
+
+  const htRestricted = normalizeHallTicketsResponse({
+    schedules: [{ examScheduleId: '548', examName: 'MAY-2026', semesterId: 'S4', isActiveWindow: true }],
+    selectedSchedule: { examScheduleId: '548', examName: 'MAY-2026', semesterId: 'S4', isActiveWindow: true },
+    hallTicketDetails: {
+      printHallTicket: true,
+      isRestrictionConfigInExamAttendence: false,
+      minRequiredAttendance: 75,
+      semesterId: 'S4',
+      examScheduleSyllabusId: '113',
+    },
+    activeWindowCount: 1,
+  });
+
+  assert.strictEqual(htRestricted.status.available, true);
+  assert.strictEqual(htRestricted.status.eligible, false);
+  assert.ok(htRestricted.status.message.includes('75%'));
+
+  const htReady = normalizeHallTicketsResponse({
+    schedules: [{ examScheduleId: '548', examName: 'MAY-2026', semesterId: 'S4', isActiveWindow: true }],
+    selectedSchedule: { examScheduleId: '548', examName: 'MAY-2026', semesterId: 'S4', isActiveWindow: true },
+    hallTicketDetails: {
+      printHallTicket: true,
+      isRestrictionConfigInExamAttendence: true,
+      semesterId: 'S4',
+      examScheduleSyllabusId: '113',
+    },
+    activeWindowCount: 1,
+  });
+
+  assert.strictEqual(htReady.status.available, true);
+  assert.strictEqual(htReady.status.eligible, true);
+});
+
+test('ErpService enforces student ownership on document downloads and hall ticket PDFs', async () => {
+  const { ErpService } = require('../modules/erp/erpService');
+  const { ErpClient } = require('../modules/erp/erpClient');
+  const { ErpSessionStore } = require('../modules/erp/erpSessionStore');
+
+  const store = new ErpSessionStore({ redis: createInMemoryRedis(), encryptionKey: 'test-key' });
+  const mockAdapter = {
+    async authenticate() {
+      return { upstreamSession: { cookies: { JSESSIONID: 's1' } }, studentHint: { name: 'Test' } };
+    },
+    async fetchDocuments() {
+      return {
+        officeRequests: [],
+        officeDocTypes: [],
+        dmsContents: {
+          folders: [],
+          textFiles: [],
+          uploadedFiles: [{ eDocPathId: 'OWN-DOC-1', name: 'Bonafide.pdf' }],
+        },
+        dmsShared: [],
+        dmsUploaded: [],
+        terms: [],
+        updatedUpstreamSession: { cookies: { JSESSIONID: 's1' } },
+      };
+    },
+    async fetchDocumentFile({ docId }) {
+      return {
+        buffer: Buffer.from('%PDF-1.4\n%test'),
+        contentType: 'application/pdf',
+        filename: `${docId}.pdf`,
+        updatedUpstreamSession: { cookies: { JSESSIONID: 's1' } },
+      };
+    },
+    async fetchHallTickets() {
+      return {
+        schedules: [{ examScheduleId: '548', examName: 'MAY-2026', semesterId: 'SEM4', isActiveWindow: true }],
+        selectedSchedule: { examScheduleId: '548', examName: 'MAY-2026', semesterId: 'SEM4', isActiveWindow: true },
+        hallTicketDetails: null,
+        activeWindowCount: 1,
+        updatedUpstreamSession: { cookies: { JSESSIONID: 's1' } },
+      };
+    },
+    async fetchHallTicketPdf() {
+      return {
+        buffer: Buffer.from('%PDF-1.4\n%ht'),
+        filename: 'ht.pdf',
+        updatedUpstreamSession: { cookies: { JSESSIONID: 's1' } },
+      };
+    },
+  };
+
+  const service = new ErpService({
+    sessionStore: store,
+    client: new ErpClient({ adapter: mockAdapter }),
+    isEnabledFn: () => true,
+  });
+
+  const { erpSessionId } = await service.login({ uid: 'u1', loginId: 's1', password: 'pw' });
+
+  await assert.rejects(
+    () => service.getDocumentFile({ uid: 'u1', sessionId: erpSessionId, source: 'dms', id: 'OTHER-DOC' }),
+    (err) => err.code === 'ERP_DOCUMENT_NOT_FOUND' && err.status === 404
+  );
+
+  const ownDoc = await service.getDocumentFile({ uid: 'u1', sessionId: erpSessionId, source: 'dms', id: 'OWN-DOC-1', name: 'Bonafide.pdf' });
+  assert.ok(ownDoc.buffer.toString('ascii').startsWith('%PDF'));
+
+  await assert.rejects(
+    () =>
+      service.getHallTicketPdf({
+        uid: 'u1',
+        sessionId: erpSessionId,
+        examScheduleId: '999',
+        examScheduleSyllabusId: '113',
+        semesterId: 'SEM4',
+      }),
+    (err) => err.code === 'ERP_HALL_TICKET_NOT_FOUND' && err.status === 404
+  );
+
+  const ownHt = await service.getHallTicketPdf({
+    uid: 'u1',
+    sessionId: erpSessionId,
+    examScheduleId: '548',
+    examScheduleSyllabusId: '113',
+    semesterId: 'SEM4',
+  });
+  assert.ok(ownHt.buffer.toString('ascii').startsWith('%PDF'));
+});
+
+test('normalizeTimetableResponse sorts chronologically and preserves overlapping sessions', () => {
+  const { normalizeTimetableResponse } = require('../modules/erp/erpNormalizer');
+
+  const result = normalizeTimetableResponse({
+    termId: '5',
+    selectedTerm: { semesterId: 5, terms2Name: 'SEM V' },
+    startDate: '2026-10-07',
+    endDate: '2026-11-10',
+    terms: [{ semesterId: 5, terms2Name: 'SEM V', terms2Status: true, teachingStartDate: 'Jul 01, 2026', teachingEndDate: 'Dec 31, 2026' }],
+    lectures: [
+      {
+        lectureDate: ' Oct 07, 2026',
+        lectureDateWithoutFormat: '2026-10-07',
+        lectureDay: 'Wednesday',
+        lectureStartTime: '01:15 PM',
+        lectureEndTime: '02:15 PM',
+        sessoionNo: '35',
+        subjectName: 'OS',
+        chapterName: '-',
+        classRoom: 'Room 304',
+        facultyName: 'Prof. A',
+        guestLecDescription: '-',
+        documents: [],
+        documentUpl: [],
+      },
+      {
+        lectureDate: ' Oct 07, 2026',
+        lectureDateWithoutFormat: '2026-10-07',
+        lectureDay: 'Wednesday',
+        lectureStartTime: '09:15 AM',
+        lectureEndTime: '10:15 AM',
+        sessoionNo: '33',
+        subjectName: 'DWM',
+        chapterName: 'Data%20Mining',
+        classRoom: 'Virtual Class Room 101',
+        facultyName: 'Dr. B',
+        guestLecDescription: 'Lab Session',
+        documents: [],
+        documentUpl: [{ eDocPathId: '123', dName: 'Notes.pdf', dext: 'pdf' }],
+      },
+      {
+        lectureDate: ' Oct 07, 2026',
+        lectureDateWithoutFormat: '2026-10-07',
+        lectureDay: 'Wednesday',
+        lectureStartTime: '09:15 AM',
+        lectureEndTime: '10:15 AM',
+        sessoionNo: '34',
+        subjectName: 'CN',
+        chapterName: 'TCP',
+        classRoom: 'Lab 2',
+        facultyName: 'Prof. C',
+        guestLecDescription: '-',
+        documents: [],
+        documentUpl: [],
+      },
+    ],
+  });
+
+  assert.strictEqual(result.summary.totalLectures, 3);
+  assert.strictEqual(result.summary.activeDaysCount, 1);
+  const oct7 = result.byDate['2026-10-07'];
+  assert.strictEqual(oct7.length, 3);
+  // 09:15 AM lectures come before 01:15 PM, and overlapping 09:15 AM sessions are both preserved
+  assert.strictEqual(oct7[0].subjectName, 'DWM');
+  assert.strictEqual(oct7[1].subjectName, 'CN');
+  assert.strictEqual(oct7[2].subjectName, 'OS');
+  assert.strictEqual(oct7[0].topic, 'Data Mining');
+  assert.strictEqual(oct7[2].topic, '');
+  assert.strictEqual(oct7[0].sharedDocuments.length, 1);
+});

@@ -98,6 +98,60 @@ class ErpClient {
     return this._requireAdapter().fetchProfilePhoto({ baseUrl: this.baseUrl, upstreamSession });
   }
 
+  async fetchDocuments({ upstreamSession, categoryId }) {
+    return this._requireAdapter().fetchDocuments({
+      baseUrl: this.baseUrl,
+      upstreamSession,
+      categoryId,
+    });
+  }
+
+  async fetchDocumentFile({ upstreamSession, source, docId, type, name }) {
+    return this._requireAdapter().fetchDocumentFile({
+      baseUrl: this.baseUrl,
+      upstreamSession,
+      source,
+      docId,
+      type,
+      name,
+    });
+  }
+
+  async fetchHallTickets({ upstreamSession, examScheduleId }) {
+    return this._requireAdapter().fetchHallTickets({
+      baseUrl: this.baseUrl,
+      upstreamSession,
+      examScheduleId,
+    });
+  }
+
+  async fetchHallTicketPdf({
+    upstreamSession,
+    examScheduleId,
+    examScheduleSyllabusId,
+    semesterId,
+    isHandicapExam,
+  }) {
+    return this._requireAdapter().fetchHallTicketPdf({
+      baseUrl: this.baseUrl,
+      upstreamSession,
+      examScheduleId,
+      examScheduleSyllabusId,
+      semesterId,
+      isHandicapExam,
+    });
+  }
+
+  async fetchTimetable({ upstreamSession, termId, startDate, endDate }) {
+    return this._requireAdapter().fetchTimetable({
+      baseUrl: this.baseUrl,
+      upstreamSession,
+      termId,
+      startDate,
+      endDate,
+    });
+  }
+
   async keepAliveSession({ upstreamSession }) {
     if (!this.adapter || typeof this.adapter.keepAliveSession !== 'function') {
       return { active: true, remainingMs: 1800000, ttlSeconds: 1800, updatedUpstreamSession: upstreamSession };
