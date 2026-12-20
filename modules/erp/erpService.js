@@ -14,8 +14,6 @@ const {
   normalizeUpdatesResponse,
   normalizeProfileResponse,
   normalizeOverviewResponse,
-  normalizeDocumentsResponse,
-  normalizeHallTicketsResponse,
   normalizeTimetableResponse,
   normalizeBulletinBoardResponse,
 } = require('./erpNormalizer');
@@ -496,124 +494,6 @@ class ErpService {
         mimeType: raw?.mimeType || null,
       }),
     });
-  }
-
-  async getDocuments({ uid, sessionId, categoryId = '0', refresh = false }) {
-    const safeCat = String(categoryId || '0');
-    return this._executeWithSession({
-      uid,
-      sessionId,
-      resourceKey: `documents:${safeCat}`,
-      ttlSeconds: 300,
-      refresh,
-      fetcher: (upstreamSession) =>
-        this.client.fetchDocuments({ upstreamSession, categoryId: safeCat }),
-      normalizer: (raw) => normalizeDocumentsResponse(raw),
-    });
-  }
-
-  async getDocumentFile({ uid, sessionId, source, id, type, name }) {
-    const { effectiveSessionId, record } = await this._requireSession(uid, sessionId);
-
-    // Enforce student-specific ownership: verify the document exists in this student's own listing.
-    const docsData = await this.getDocuments({ uid, sessionId: effectiveSessionId });
-    const ownsDocument = docsData.documents.some(
-      (d) => d.downloadable && d.downloadParams && d.downloadParams.id === String(id) && d.downloadParams.source === source
-    );
-    if (!ownsDocument) {
-      throw new ErpClientError('Document not found for your account.', {
-        status: 404,
-        code: 'ERP_DOCUMENT_NOT_FOUND',
-      });
-    }
-
-    try {
-      const result = await this.client.fetchDocumentFile({
-        upstreamSession: record.upstream,
-        source,
-        docId: id,
-        type,
-        name,
-      });
-      await this.sessionStore.touchSession(
-        uid,
-        effectiveSessionId,
-        result.updatedUpstreamSession || record.upstream
-      );
-      return {
-        buffer: result.buffer,
-        contentType: result.contentType,
-        filename: result.filename,
-      };
-    } catch (err) {
-      if (err?.code === 'ERP_SESSION_EXPIRED') {
-        await this.sessionStore.deleteSession(uid, effectiveSessionId);
-        await this.cache.invalidateUser(uid);
-      }
-      throw err;
-    }
-  }
-
-  async getHallTickets({ uid, sessionId, examScheduleId, refresh = false }) {
-    return this._executeWithSession({
-      uid,
-      sessionId,
-      resourceKey: `hall_tickets:${examScheduleId || 'default'}`,
-      ttlSeconds: 300,
-      refresh,
-      fetcher: (upstreamSession) =>
-        this.client.fetchHallTickets({ upstreamSession, examScheduleId }),
-      normalizer: (raw) => normalizeHallTicketsResponse(raw),
-    });
-  }
-
-  async getHallTicketPdf({
-    uid,
-    sessionId,
-    examScheduleId,
-    examScheduleSyllabusId,
-    semesterId,
-    isHandicapExam = false,
-  }) {
-    const { effectiveSessionId, record } = await this._requireSession(uid, sessionId);
-
-    // Enforce student-specific ownership against the student's own exam schedules.
-    const hallTicketData = await this.getHallTickets({
-      uid,
-      sessionId: effectiveSessionId,
-      examScheduleId,
-    });
-    const ownsSchedule = hallTicketData.schedules.some(
-      (s) => s.examScheduleId === String(examScheduleId) && s.semesterId === String(semesterId)
-    );
-    if (!ownsSchedule) {
-      throw new ErpClientError('Hall ticket schedule not found for your account.', {
-        status: 404,
-        code: 'ERP_HALL_TICKET_NOT_FOUND',
-      });
-    }
-
-    try {
-      const result = await this.client.fetchHallTicketPdf({
-        upstreamSession: record.upstream,
-        examScheduleId,
-        examScheduleSyllabusId,
-        semesterId,
-        isHandicapExam,
-      });
-      await this.sessionStore.touchSession(
-        uid,
-        effectiveSessionId,
-        result.updatedUpstreamSession || record.upstream
-      );
-      return { buffer: result.buffer, filename: result.filename };
-    } catch (err) {
-      if (err?.code === 'ERP_SESSION_EXPIRED') {
-        await this.sessionStore.deleteSession(uid, effectiveSessionId);
-        await this.cache.invalidateUser(uid);
-      }
-      throw err;
-    }
   }
 
   async getTimetable({ uid, sessionId, termId, startDate, endDate, refresh = false }) {

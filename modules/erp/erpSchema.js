@@ -47,30 +47,6 @@ const billParamsSchema = Joi.object({
   studentBillId: Joi.string().trim().pattern(/^[0-9a-fA-F_-]{8,64}$/).required(),
 });
 
-const documentsQuerySchema = Joi.object({
-  categoryId: Joi.string().trim().pattern(/^[0-9a-zA-Z_-]{1,32}$/).optional(),
-  refresh: refreshFlag,
-});
-
-const documentDownloadQuerySchema = Joi.object({
-  source: Joi.string().valid('dms', 'office').required(),
-  id: Joi.string().trim().pattern(/^[0-9a-zA-Z_=.-]{1,128}$/).required(),
-  type: Joi.string().trim().pattern(/^[0-9a-zA-Z_-]{1,32}$/).optional(),
-  name: Joi.string().trim().max(180).optional(),
-});
-
-const hallTicketsQuerySchema = Joi.object({
-  examScheduleId: Joi.string().trim().pattern(/^[0-9a-zA-Z_=-]{1,128}$/).optional(),
-  refresh: refreshFlag,
-});
-
-const hallTicketPdfQuerySchema = Joi.object({
-  examScheduleId: Joi.string().trim().pattern(/^[0-9a-zA-Z_=-]{1,128}$/).required(),
-  examScheduleSyllabusId: Joi.string().trim().pattern(/^[0-9a-zA-Z_=-]{1,128}$/).required(),
-  semesterId: Joi.string().trim().pattern(/^[0-9a-zA-Z_=-]{1,128}$/).required(),
-  isHandicapExam: Joi.string().valid('true', 'false', '1', '0').optional(),
-});
-
 const timetableQuerySchema = Joi.object({
   termId: Joi.string().trim().pattern(/^[0-9a-zA-Z_-]{1,32}$/).optional(),
   startDate: Joi.string().isoDate().optional(),
@@ -98,10 +74,6 @@ module.exports = {
   subjectParamsSchema,
   attendanceLogsParamsSchema,
   billParamsSchema,
-  documentsQuerySchema,
-  documentDownloadQuerySchema,
-  hallTicketsQuerySchema,
-  hallTicketPdfQuerySchema,
   timetableQuerySchema,
   bulletinQuerySchema,
   bulletinAttachmentQuerySchema,

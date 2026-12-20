@@ -14,10 +14,6 @@ const {
   subjectParamsSchema,
   attendanceLogsParamsSchema,
   billParamsSchema,
-  documentsQuerySchema,
-  documentDownloadQuerySchema,
-  hallTicketsQuerySchema,
-  hallTicketPdfQuerySchema,
   timetableQuerySchema,
   bulletinQuerySchema,
   bulletinAttachmentQuerySchema,
@@ -67,20 +63,6 @@ router.get('/transactions', erpLimiter, validateQuery(transactionsQuerySchema), 
 router.get('/updates', erpLimiter, validateQuery(updatesQuerySchema), erpController.getUpdates);
 router.get('/profile', erpLimiter, erpController.getProfile);
 router.get('/profile/photo', erpLimiter, erpController.getProfilePhoto);
-router.get('/documents', erpLimiter, validateQuery(documentsQuerySchema), erpController.getDocuments);
-router.get(
-  '/documents/download',
-  erpLimiter,
-  validateQuery(documentDownloadQuerySchema),
-  erpController.downloadDocumentFile
-);
-router.get('/hall-tickets', erpLimiter, validateQuery(hallTicketsQuerySchema), erpController.getHallTickets);
-router.get(
-  '/hall-tickets/pdf',
-  erpLimiter,
-  validateQuery(hallTicketPdfQuerySchema),
-  erpController.getHallTicketPdf
-);
 router.get('/timetable', erpLimiter, validateQuery(timetableQuerySchema), erpController.getTimetable);
 router.get('/bulletin', erpLimiter, validateQuery(bulletinQuerySchema), erpController.getBulletinBoard);
 router.get(
