@@ -499,6 +499,7 @@ function normalizeOverviewResponse(raw = {}, syncedAt = new Date().toISOString()
       latestSgpa: toNullableNumber(raw.latestSgpa),
       latestCgpa: toNullableNumber(raw.latestCgpa),
       latestResultExam: toCleanString(raw.latestResultExam),
+      latestResultDeclarationDate: toCleanString(raw.latestResultDeclarationDate),
       pendingAssignmentsCount: toSafeNumber(raw.pendingAssignmentsCount),
       unreadAnnouncementsCount: toSafeNumber(raw.unreadAnnouncementsCount),
     },

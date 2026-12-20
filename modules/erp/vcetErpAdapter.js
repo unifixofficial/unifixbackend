@@ -1192,21 +1192,31 @@ class VcetErpAdapter {
 
     const latestResultPromise = (async () => {
       try {
+        const { compareExamSchedulesDesc } = require('./erpNormalizer');
         const scheds = await this._fetchAuthedJson(baseUrl, '/stu_getExamScheduleStudentSide.json', jar);
-        if (Array.isArray(scheds) && scheds[0]) {
-          const resRows = await this._fetchResultForSchedule(baseUrl, jar, scheds[0]);
+        const sortedScheds = (Array.isArray(scheds) ? [...scheds] : []).sort(
+          compareExamSchedulesDesc
+        );
+        for (const sc of sortedScheds) {
+          const resRows = await this._fetchResultForSchedule(baseUrl, jar, sc).catch(() => null);
           if (Array.isArray(resRows) && resRows[0]) {
             return {
               latestSgpa: resRows[0].sgpa,
               latestCgpa: resRows[0].cgpa,
-              latestResultExam: `${scheds[0].ExamName} (Sem ${scheds[0].semesterName})`,
+              latestResultExam: `${sc.ExamName} (Sem ${sc.semesterName})`,
+              latestResultDeclarationDate: sc.resultDeclarationDate || null,
             };
           }
         }
       } catch (err) {
         if (err?.code === 'ERP_SESSION_EXPIRED') throw err;
       }
-      return { latestSgpa: null, latestCgpa: null, latestResultExam: null };
+      return {
+        latestSgpa: null,
+        latestCgpa: null,
+        latestResultExam: null,
+        latestResultDeclarationDate: null,
+      };
     })();
 
     const assignmentsPromise = (async () => {
@@ -1293,6 +1303,7 @@ class VcetErpAdapter {
       latestSgpa: latestResult.latestSgpa,
       latestCgpa: latestResult.latestCgpa,
       latestResultExam: latestResult.latestResultExam,
+      latestResultDeclarationDate: latestResult.latestResultDeclarationDate,
       pendingAssignmentsCount,
       unreadAnnouncementsCount: Array.isArray(unreadArr) ? unreadArr[0]?.count ?? 0 : 0,
       upcomingAssignments: assignResult.upcomingAssignments,
@@ -1443,20 +1454,16 @@ class VcetErpAdapter {
     };
 
     const now = new Date();
-    const defaultStart = selectedTerm?.teachingStartDate
-      ? selectedTerm.teachingStartDate
-      : new Date(now.getFullYear(), now.getMonth(), 1);
-    const defaultEnd = selectedTerm?.teachingEndDate
-      ? selectedTerm.teachingEndDate
-      : new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    const fallbackStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const fallbackEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0);
 
     const formattedStart = toJunoDate(
-      startDate,
-      defaultStart instanceof Date ? defaultStart : new Date(now.getFullYear(), now.getMonth(), 1)
+      startDate || selectedTerm?.teachingStartDate,
+      fallbackStart
     );
     const formattedEnd = toJunoDate(
-      endDate,
-      defaultEnd instanceof Date ? defaultEnd : new Date(now.getFullYear(), now.getMonth() + 1, 0)
+      endDate || selectedTerm?.teachingEndDate,
+      fallbackEnd
     );
 
     let lectures = [];

@@ -251,7 +251,7 @@ class ErpService {
     return this._executeWithSession({
       uid,
       sessionId,
-      resourceKey: 'overview',
+      resourceKey: 'overview_v2',
       ttlSeconds: 300,
       refresh,
       fetcher: (upstreamSession) => this.client.fetchOverview({ upstreamSession }),
@@ -389,7 +389,7 @@ class ErpService {
     return this._executeWithSession({
       uid,
       sessionId,
-      resourceKey: `timetable:${termId || 'active'}:${startDate || 'term'}:${endDate || 'term'}`,
+      resourceKey: `timetable_v2:${termId || 'active'}:${startDate || 'term'}:${endDate || 'term'}`,
       ttlSeconds: 300,
       refresh,
       fetcher: (upstreamSession) =>
@@ -500,7 +500,7 @@ class ErpService {
     return this._executeWithSession({
       uid,
       sessionId,
-      resourceKey: `timetable:${termId || 'active'}:${startDate || 'term'}:${endDate || 'term'}`,
+      resourceKey: `timetable_v2:${termId || 'active'}:${startDate || 'term'}:${endDate || 'term'}`,
       ttlSeconds: 300,
       refresh,
       fetcher: (upstreamSession) =>
