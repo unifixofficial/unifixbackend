@@ -16,6 +16,7 @@ const {
   normalizeOverviewResponse,
   normalizeTimetableResponse,
   normalizeBulletinBoardResponse,
+  normalizeQuizzesResponse,
 } = require('./erpNormalizer');
 const { buildResultPdfBuffer } = require('./erpResultPdf');
 
@@ -435,6 +436,18 @@ class ErpService {
     });
   }
 
+  async getQuizzes({ uid, sessionId, termId, refresh = false }) {
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: `quizzes_v2:${termId || 'all'}`,
+      ttlSeconds: 300,
+      refresh,
+      fetcher: (upstreamSession) => this.client.fetchQuizzes({ upstreamSession, termId }),
+      normalizer: (raw) => normalizeQuizzesResponse(raw),
+    });
+  }
+
   async getBulletinAttachment({ uid, sessionId, id, name }) {
     const { effectiveSessionId, record } = await this._requireSession(uid, sessionId);
 
@@ -543,6 +556,18 @@ class ErpService {
       fetcher: (upstreamSession) =>
         this.client.fetchBulletinBoard({ upstreamSession, limit: safeLimit, offset: safeOffset }),
       normalizer: (raw) => normalizeBulletinBoardResponse(raw),
+    });
+  }
+
+  async getQuizzes({ uid, sessionId, termId, refresh = false }) {
+    return this._executeWithSession({
+      uid,
+      sessionId,
+      resourceKey: `quizzes_v2:${termId || 'all'}`,
+      ttlSeconds: 300,
+      refresh,
+      fetcher: (upstreamSession) => this.client.fetchQuizzes({ upstreamSession, termId }),
+      normalizer: (raw) => normalizeQuizzesResponse(raw),
     });
   }
 

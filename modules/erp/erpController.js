@@ -309,6 +309,20 @@ function createErpController(service = defaultService) {
       }
     },
 
+    getQuizzes: async (req, res) => {
+      try {
+        const data = await service.getQuizzes({
+          uid: req.user.uid,
+          sessionId: extractErpSessionId(req),
+          termId: req.query?.termId,
+          refresh: isRefreshRequested(req),
+        });
+        return sendSuccess(res, data);
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
     downloadBulletinAttachment: async (req, res) => {
       try {
         const { buffer, contentType, filename } = await service.getBulletinAttachment({

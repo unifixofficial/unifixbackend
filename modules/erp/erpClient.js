@@ -126,6 +126,14 @@ class ErpClient {
     });
   }
 
+  async fetchQuizzes({ upstreamSession, termId }) {
+    return this._requireAdapter().fetchQuizzes({
+      baseUrl: this.baseUrl,
+      upstreamSession,
+      termId,
+    });
+  }
+
   async keepAliveSession({ upstreamSession }) {
     if (!this.adapter || typeof this.adapter.keepAliveSession !== 'function') {
       return { active: true, remainingMs: 1800000, ttlSeconds: 1800, updatedUpstreamSession: upstreamSession };

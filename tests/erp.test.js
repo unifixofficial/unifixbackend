@@ -16,6 +16,7 @@ const {
   normalizeFeesResponse,
   normalizeAssignmentsResponse,
   normalizeProfileResponse,
+  normalizeQuizzesResponse,
 } = require('../modules/erp/erpNormalizer');
 
 function createInMemoryRedis() {
@@ -750,15 +751,142 @@ test('buildResultPdfBuffer generates valid A4 landscape PDF with unofficial copy
         pointer: 9,
         creditGrade: 27,
       },
+      {
+        subjectCode: '2115119',
+        subjectName: 'ARTIFICIAL INTELLIGENCE & SOFT COMPUTING LAB',
+        internalMax: 25,
+        externalMax: 25,
+        internalMarks: 21,
+        externalMarks: 20,
+        totalMarks: 41,
+        creditPoint: 1,
+        grade: 'A+',
+        pointer: 9,
+        creditGrade: 9,
+      },
+      {
+        subjectCode: '9999999',
+        subjectName:
+          'ADVANCED ARTIFICIAL INTELLIGENCE AND DISTRIBUTED COMPUTING SYSTEMS LABORATORY',
+        internalMax: 40,
+        externalMax: 60,
+        internalMarks: 35,
+        externalMarks: 50,
+        totalMarks: 85,
+        creditPoint: 3,
+        grade: 'O',
+        pointer: 10,
+        creditGrade: 30,
+      },
     ],
   });
 
   const text = buf.toString('ascii');
   assert.ok(text.startsWith('%PDF-1.4'));
   assert.ok(text.includes('%%EOF'));
-  assert.ok(text.includes('UNOFFICIAL RESULT COPY'));
+  assert.ok(!text.includes('UNOFFICIAL RESULT COPY'));
   assert.ok(text.includes('Test Student'));
   assert.ok(text.includes('SOFTWARE ENGINEERING'));
+  assert.ok(text.includes('ARTIFICIAL INTELLIGENCE & SOFT COMPUTING LAB'));
+  assert.ok(text.includes('ADVANCED ARTIFICIAL INTELLIGENCE'));
+  assert.ok(text.includes('SYSTEMS LABORATORY'));
+  assert.ok(!text.includes('SYSTEMS LAB...'));
   assert.ok(text.includes('SGPA: 8.08'));
   assert.ok(text.includes('Result: PASS'));
+});
+
+test('normalizeQuizzesResponse classifies active, upcoming, completed, and expired quizzes and deduplicates', () => {
+  const res = normalizeQuizzesResponse({
+    term: { termId: '5', semesterName: 'SEM V' },
+    terms: [],
+    quizzes: [
+      {
+        testSettingStudentConfigId: '1',
+        testSettingId: '10',
+        testSettingConfigId: '100',
+        testName: 'Completed Quiz',
+        _subjectName: 'Computer Network',
+        _subBatchId: '30326',
+        testSchedule: '05 Oct, 2026 (09:00 AM)&nbsp;<br/>to<br/> 15 Oct, 2026 (10:00 AM) ',
+        testDuration: 30,
+        totalMarks: '10',
+        passingMarks: '4',
+        testStatus: 'end',
+        publishToStudent: 'true',
+        currentDateTime: '2026/10/10 12:00',
+        _scoreHeader: { showToStudent: true, totalObtainMarks: 8, testTotalMarks: 10 },
+        _totalQuestions: 10,
+        _correctCount: 8,
+        _wrongCount: 1,
+        _skippedCount: 1,
+      },
+      {
+        testSettingStudentConfigId: '2',
+        testSettingId: '11',
+        testSettingConfigId: '101',
+        testName: 'Active Quiz',
+        _subjectName: 'Software Engineering',
+        _subBatchId: '30323',
+        testSchedule: '05 Oct, 2026 (09:00 AM)&nbsp;<br/>to<br/> 15 Oct, 2026 (10:00 AM) ',
+        testDuration: 15,
+        totalMarks: '5',
+        passingMarks: '2',
+        testStatus: '',
+        publishToStudent: 'false',
+        currentDateTime: '2026/10/10 12:00',
+      },
+      {
+        testSettingStudentConfigId: '3',
+        testSettingId: '12',
+        testSettingConfigId: '102',
+        testName: 'Upcoming Quiz',
+        _subjectName: 'AI',
+        _subBatchId: '30329',
+        testSchedule: '20 Oct, 2026 (09:00 AM)&nbsp;<br/>to<br/> 25 Oct, 2026 (10:00 AM) ',
+        testDuration: 20,
+        totalMarks: '10',
+        testStatus: '',
+        currentDateTime: '2026/10/10 12:00',
+      },
+      {
+        testSettingStudentConfigId: '4',
+        testSettingId: '13',
+        testSettingConfigId: '103',
+        testName: 'Expired Quiz',
+        _subjectName: 'DWM',
+        _subBatchId: '30335',
+        testSchedule: '01 Oct, 2026 (09:00 AM)&nbsp;<br/>to<br/> 02 Oct, 2026 (10:00 AM) ',
+        testDuration: 10,
+        totalMarks: '5',
+        testStatus: '',
+        currentDateTime: '2026/10/10 12:00',
+      },
+      {
+        testSettingStudentConfigId: '4',
+        testName: 'Duplicate Quiz',
+      },
+    ],
+  });
+
+  assert.strictEqual(res.term.semesterName, 'SEM V');
+  assert.deepStrictEqual(res.counts, {
+    total: 4,
+    toAttempt: 2,
+    attempted: 2,
+    upcoming: 1,
+    active: 1,
+    completed: 1,
+    expired: 1,
+  });
+  assert.strictEqual(res.quizzes[0].status, 'active');
+  assert.strictEqual(res.quizzes[1].status, 'upcoming');
+  assert.strictEqual(res.quizzes[2].status, 'completed');
+  assert.strictEqual(res.quizzes[2].obtainedMarks, 8);
+  assert.strictEqual(res.quizzes[2].totalQuestions, 10);
+  assert.strictEqual(res.quizzes[2].correctCount, 8);
+  assert.strictEqual(res.quizzes[2].wrongCount, 1);
+  assert.strictEqual(res.quizzes[2].skippedCount, 1);
+  assert.strictEqual(res.quizzes[2].percentage, 80);
+  assert.strictEqual(res.quizzes[2].passed, true);
+  assert.strictEqual(res.quizzes[3].status, 'expired');
 });

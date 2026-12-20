@@ -27,25 +27,63 @@ function fmtNum(val, decimals = 2) {
   return n.toFixed(decimals);
 }
 
+function measureCharWidth(ch, font = 'F1') {
+  const code = ch.charCodeAt(0);
+  let w = 0.56;
+  if (ch === ' ') w = 0.28;
+  else if ('ilIjtfr.,:;-()/\'"!|'.includes(ch)) w = 0.35;
+  else if ('WMmw'.includes(ch)) w = 0.94;
+  else if ('OQGCUDHNRBKAVXY&%@'.includes(ch)) w = 0.76;
+  else if ((code >= 65 && code <= 90) || (code >= 48 && code <= 57)) w = 0.65;
+  else w = 0.55;
+  return font === 'F2' ? w * 1.06 : w;
+}
+
+function measureTextWidth(text, font = 'F1', size = 8.5) {
+  const s = String(text || '');
+  let total = 0;
+  for (let i = 0; i < s.length; i++) {
+    total += measureCharWidth(s[i], font);
+  }
+  return total * size;
+}
+
 function fitText(text, maxChars) {
   const s = String(text || '');
   if (s.length <= maxChars) return s;
   return `${s.slice(0, Math.max(1, maxChars - 3))}...`;
 }
 
-function wrapText(text, maxChars) {
+function wrapTextByWidth(text, font, size, maxWidth) {
   const words = String(text || '').trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return [''];
   const lines = [];
   let cur = '';
+
+  const pushBrokenWord = (word) => {
+    let chunk = '';
+    for (const ch of word) {
+      if (chunk && measureTextWidth(chunk + ch, font, size) > maxWidth) {
+        lines.push(chunk);
+        chunk = ch;
+      } else {
+        chunk += ch;
+      }
+    }
+    return chunk;
+  };
+
   for (const w of words) {
-    if (!cur) {
-      cur = w;
-    } else if (cur.length + 1 + w.length <= maxChars) {
-      cur += ` ${w}`;
+    const candidate = cur ? `${cur} ${w}` : w;
+    if (measureTextWidth(candidate, font, size) <= maxWidth) {
+      cur = candidate;
     } else {
-      lines.push(cur);
-      cur = w;
+      if (cur) lines.push(cur);
+      if (measureTextWidth(w, font, size) <= maxWidth) {
+        cur = w;
+      } else {
+        cur = pushBrokenWord(w);
+      }
     }
   }
   if (cur) lines.push(cur);
@@ -79,13 +117,12 @@ function buildResultPdfBuffer(result) {
     push(`BT /${font} ${size} Tf ${x.toFixed(2)} ${yBaseline.toFixed(2)} Td (${safe}) Tj ET`);
   };
 
-  const approxTextWidth = (text, size) => String(text || '').length * size * 0.5;
   const drawCenteredText = (text, xCenter, yBaseline, font = 'F1', size = 8.5, rgb) => {
-    const w = approxTextWidth(text, size);
+    const w = measureTextWidth(text, font, size);
     drawText(text, xCenter - w / 2, yBaseline, font, size, rgb);
   };
   const drawRightText = (text, xRight, yBaseline, font = 'F1', size = 8.5, rgb) => {
-    const w = approxTextWidth(text, size);
+    const w = measureTextWidth(text, font, size);
     drawText(text, xRight - w, yBaseline, font, size, rgb);
   };
 
@@ -99,25 +136,11 @@ function buildResultPdfBuffer(result) {
   const HEADER_BG = [0.965, 0.973, 0.984];
   const ALT_ROW_BG = [0.985, 0.988, 0.992];
   const WHITE = [1, 1, 1];
-  const AMBER_BG = [0.996, 0.953, 0.78];
-  const AMBER_TXT = [0.573, 0.251, 0.055];
 
   // Page background (light document)
   drawRect(0, 0, PAGE_W, PAGE_H, WHITE, null);
 
   let yTop = PAGE_H - 24;
-
-  // Unofficial Result Copy Banner
-  drawRect(MARGIN_X, yTop - 16, CONTENT_W, 16, AMBER_BG, [0.96, 0.82, 0.45], 0.5);
-  drawCenteredText(
-    'UNOFFICIAL RESULT COPY - GENERATED FROM VCET ERP (FOR REFERENCE ONLY)',
-    PAGE_W / 2,
-    yTop - 11.5,
-    'F2',
-    7.5,
-    AMBER_TXT
-  );
-  yTop -= 22;
 
   // College Header Box
   const programName = result.student?.programName || result.student?.department || 'Engineering';
@@ -173,38 +196,50 @@ function buildResultPdfBuffer(result) {
   const cols = [
     { label: 'Sr.No', w: 34, align: 'right' },
     { label: 'Course Code', w: 72, align: 'left' },
-    { label: 'Course', w: 224, align: 'left' },
-    { label: 'Internal Marks', w: 68, align: 'right' },
-    { label: 'External Marks', w: 68, align: 'right' },
-    { label: 'Total Marks', w: 72, align: 'right' },
-    { label: 'Credit Point (C)', w: 68, align: 'right' },
-    { label: 'Grade', w: 48, align: 'center' },
-    { label: 'Pointer (G)', w: 58, align: 'right' },
-    { label: 'Credit Grade (C*G)', w: CONTENT_W - 712, align: 'right' },
+    { label: 'Course', w: 256, align: 'left' },
+    { label: 'Internal Marks', w: 62, align: 'right' },
+    { label: 'External Marks', w: 62, align: 'right' },
+    { label: 'Total Marks', w: 68, align: 'right' },
+    { label: 'Credit Point (C)', w: 62, align: 'right' },
+    { label: 'Grade', w: 44, align: 'center' },
+    { label: 'Pointer (G)', w: 54, align: 'right' },
+    { label: 'Credit Grade (C*G)', w: CONTENT_W - 714, align: 'right' },
   ];
 
-  const tblHeadH = 26;
-  let hx = MARGIN_X;
-  for (const col of cols) {
-    drawRect(hx, yTop - tblHeadH, col.w, tblHeadH, HEADER_BG, BORDER, 0.5);
-    const words = col.label.split(' ');
-    if (words.length >= 2 && col.w < 85) {
-      const mid = Math.ceil(words.length / 2);
-      drawCenteredText(words.slice(0, mid).join(' '), hx + col.w / 2, yTop - 10.5, 'F2', 7.5, BLUE);
-      drawCenteredText(words.slice(mid).join(' '), hx + col.w / 2, yTop - 20.5, 'F2', 7.5, BLUE);
-    } else {
-      drawCenteredText(col.label, hx + col.w / 2, yTop - 15.5, 'F2', 7.5, BLUE);
+  const drawTableHeader = () => {
+    const tblHeadH = 26;
+    let hx = MARGIN_X;
+    for (const col of cols) {
+      drawRect(hx, yTop - tblHeadH, col.w, tblHeadH, HEADER_BG, BORDER, 0.5);
+      const words = col.label.split(' ');
+      if (words.length >= 2 && col.w < 85) {
+        const mid = Math.ceil(words.length / 2);
+        drawCenteredText(words.slice(0, mid).join(' '), hx + col.w / 2, yTop - 10.5, 'F2', 7.5, BLUE);
+        drawCenteredText(words.slice(mid).join(' '), hx + col.w / 2, yTop - 20.5, 'F2', 7.5, BLUE);
+      } else {
+        drawCenteredText(col.label, hx + col.w / 2, yTop - 15.5, 'F2', 7.5, BLUE);
+      }
+      hx += col.w;
     }
-    hx += col.w;
-  }
-  yTop -= tblHeadH;
+    yTop -= tblHeadH;
+  };
+
+  drawTableHeader();
 
   const subjects = Array.isArray(result.subjects) ? result.subjects : [];
+  const courseFont = 'F2';
+  const courseSize = 7.5;
+  const courseLineStep = 9.5;
+  const courseCapH = courseSize * 0.72;
+  const courseMaxW = cols[2].w - 12; // 6pt left + 6pt right padding
+
   for (let i = 0; i < subjects.length; i++) {
     const sub = subjects[i];
-    const courseLines = wrapText(sub.subjectName || 'Subject', 44).slice(0, 2);
+    const courseLines = wrapTextByWidth(sub.subjectName || 'Subject', courseFont, courseSize, courseMaxW);
     const hasSubCodeNote = sub.internalMax !== null || sub.externalMax !== null;
-    const rowH = courseLines.length > 1 || hasSubCodeNote ? 24 : 18;
+    const minRowH = hasSubCodeNote ? 24 : 18;
+    const courseBlockH = (courseLines.length - 1) * courseLineStep + courseCapH;
+    const rowH = Math.max(minRowH, Math.ceil(courseBlockH + 10));
     const bg = i % 2 === 1 ? ALT_ROW_BG : WHITE;
 
     const cgVal =
@@ -221,61 +256,70 @@ function buildResultPdfBuffer(result) {
     }
 
     rx = MARGIN_X;
-    const baseLine = yTop - (rowH > 18 ? 10 : 12);
+    const singleBase = yTop - rowH / 2 - 2.7;
 
     // 0: Sr.No
-    drawRightText(String(i + 1), rx + cols[0].w - 6, baseLine, 'F1', 7.8, DARK);
+    drawRightText(String(i + 1), rx + cols[0].w - 6, singleBase, 'F1', 7.8, DARK);
     rx += cols[0].w;
 
     // 1: Course Code + Int/Ext max
-    drawText(sub.subjectCode || '-', rx + 5, baseLine, 'F2', 7.8, DARK);
     if (hasSubCodeNote) {
+      const codeTopBase = yTop - rowH / 2 + (9.5 - 5.6) / 2;
+      drawText(sub.subjectCode || '-', rx + 5, codeTopBase, 'F2', 7.8, DARK);
       drawText(
         `Int:${sub.internalMax ?? 0} Ext:${sub.externalMax ?? 0}`,
         rx + 5,
-        baseLine - 9.5,
+        codeTopBase - 9.5,
         'F1',
         6.8,
         MUTED
       );
+    } else {
+      drawText(sub.subjectCode || '-', rx + 5, singleBase, 'F2', 7.8, DARK);
     }
     rx += cols[1].w;
 
-    // 2: Course Name
-    if (courseLines.length === 1) {
-      drawRightText(courseLines[0], rx + cols[2].w - 6, baseLine, 'F2', 7.6, DARK);
-    } else {
-      drawRightText(courseLines[0], rx + cols[2].w - 6, yTop - 9.5, 'F2', 7.4, DARK);
-      drawRightText(courseLines[1], rx + cols[2].w - 6, yTop - 19, 'F2', 7.4, DARK);
+    // 2: Course Name (left-aligned, word-wrapped, vertically centered)
+    const courseTopBase =
+      yTop - rowH / 2 + ((courseLines.length - 1) * courseLineStep - courseCapH) / 2;
+    for (let li = 0; li < courseLines.length; li++) {
+      drawText(
+        courseLines[li],
+        rx + 6,
+        courseTopBase - li * courseLineStep,
+        courseFont,
+        courseSize,
+        DARK
+      );
     }
     rx += cols[2].w;
 
     // 3: Internal Marks
-    drawRightText(fmtNum(sub.internalMarks), rx + cols[3].w - 6, baseLine, 'F1', 7.8, DARK);
+    drawRightText(fmtNum(sub.internalMarks), rx + cols[3].w - 6, singleBase, 'F1', 7.8, DARK);
     rx += cols[3].w;
 
     // 4: External Marks
-    drawRightText(fmtNum(sub.externalMarks), rx + cols[4].w - 6, baseLine, 'F1', 7.8, DARK);
+    drawRightText(fmtNum(sub.externalMarks), rx + cols[4].w - 6, singleBase, 'F1', 7.8, DARK);
     rx += cols[4].w;
 
     // 5: Total Marks
-    drawRightText(fmtNum(sub.totalMarks), rx + cols[5].w - 6, baseLine, 'F1', 7.8, DARK);
+    drawRightText(fmtNum(sub.totalMarks), rx + cols[5].w - 6, singleBase, 'F1', 7.8, DARK);
     rx += cols[5].w;
 
     // 6: Credit Point (C)
-    drawRightText(fmtNum(sub.creditPoint), rx + cols[6].w - 6, baseLine, 'F1', 7.8, DARK);
+    drawRightText(fmtNum(sub.creditPoint), rx + cols[6].w - 6, singleBase, 'F1', 7.8, DARK);
     rx += cols[6].w;
 
     // 7: Grade
-    drawCenteredText(sub.grade || '-', rx + cols[7].w / 2, baseLine, 'F1', 7.8, DARK);
+    drawCenteredText(sub.grade || '-', rx + cols[7].w / 2, singleBase, 'F1', 7.8, DARK);
     rx += cols[7].w;
 
     // 8: Pointer (G)
-    drawRightText(fmtNum(sub.pointer, 1), rx + cols[8].w - 6, baseLine, 'F1', 7.8, DARK);
+    drawRightText(fmtNum(sub.pointer, 1), rx + cols[8].w - 6, singleBase, 'F1', 7.8, DARK);
     rx += cols[8].w;
 
     // 9: Credit Grade (C*G)
-    drawRightText(fmtNum(cgVal), rx + cols[9].w - 6, baseLine, 'F1', 7.8, DARK);
+    drawRightText(fmtNum(cgVal), rx + cols[9].w - 6, singleBase, 'F1', 7.8, DARK);
 
     yTop -= rowH;
   }

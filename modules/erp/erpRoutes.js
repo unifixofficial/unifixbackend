@@ -59,6 +59,7 @@ router.get('/syllabus/:subjectId', erpLimiter, validateParams(subjectParamsSchem
 router.get('/results', erpLimiter, validateQuery(resultsQuerySchema), erpController.getResults);
 router.get('/results/pdf', erpLimiter, validateQuery(resultsQuerySchema), erpController.getResultPdf);
 router.get('/assignments', erpLimiter, validateQuery(termQuerySchema), erpController.getAssignments);
+router.get('/quizzes', erpLimiter, validateQuery(termQuerySchema), erpController.getQuizzes);
 router.get('/fees', erpLimiter, erpController.getFees);
 router.get(
   '/fees/receipt/:studentBillId',

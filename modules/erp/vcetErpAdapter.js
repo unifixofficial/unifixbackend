@@ -1623,6 +1623,162 @@ class VcetErpAdapter {
     };
   }
 
+  async fetchQuizzes({ baseUrl, upstreamSession, termId }) {
+    const jar = this._requireJar(upstreamSession);
+    const termsRes = await this.fetchTerms({ baseUrl, upstreamSession });
+    const allTerms = Array.isArray(termsRes.terms) ? termsRes.terms : [];
+
+    const targetTerms =
+      termId && termId !== 'all'
+        ? allTerms.filter((t) => String(t.semesterId) === String(termId))
+        : allTerms;
+
+    const subjectResults = await Promise.all(
+      (targetTerms.length > 0 ? targetTerms : [{ semesterId: termId }]).map((t) =>
+        this.fetchSubjects({
+          baseUrl,
+          upstreamSession,
+          termId: t.semesterId ? String(t.semesterId) : undefined,
+        }).catch(() => ({ term: null, subjects: [] }))
+      )
+    );
+
+    // Deduplicate subjects by subBatchId across all requested semesters.
+    const uniqueSubjects = [];
+    const seenSubBatch = new Set();
+    for (const res of subjectResults) {
+      const semName = res.term?.terms2Name || res.term?.semesterName || null;
+      const tId =
+        res.term?.semesterId != null
+          ? String(res.term.semesterId)
+          : res.term?.termId
+          ? String(res.term.termId)
+          : null;
+      const subjects = Array.isArray(res.subjects) ? res.subjects : [];
+      for (const sub of subjects) {
+        const subBatchId = String(sub.subBatchId || sub.subjectWiseStudentId || sub.id || '').trim();
+        if (!subBatchId || seenSubBatch.has(subBatchId)) continue;
+        seenSubBatch.add(subBatchId);
+        uniqueSubjects.push({
+          subBatchId,
+          subjectName: sub.subjectName || sub.name || 'Subject',
+          subjectCode: sub.subjectCode || null,
+          semesterName: semName,
+          termId: tId,
+        });
+      }
+    }
+
+    const runInBatches = async (items, batchSize, worker) => {
+      const out = [];
+      for (let i = 0; i < items.length; i += batchSize) {
+        const slice = items.slice(i, i + batchSize);
+        const batchOut = await Promise.all(slice.map(worker));
+        out.push(...batchOut);
+      }
+      return out;
+    };
+
+    const perSubject = await runInBatches(uniqueSubjects, 10, async (sub) => {
+      const list = await this._fetchAuthedJson(
+        baseUrl,
+        `/stu_getOnlineTestDetailsStudent.json?__subBatchId=${encodeURIComponent(sub.subBatchId)}`,
+        jar
+      ).catch(() => []);
+      if (!Array.isArray(list) || list.length === 0) return [];
+      return list.map((item) => ({
+        ...item,
+        _subBatchId: sub.subBatchId,
+        _subjectName: sub.subjectName,
+        _subjectCode: sub.subjectCode,
+        _semesterName: sub.semesterName,
+        _termId: sub.termId,
+      }));
+    });
+
+    const rawQuizzes = perSubject.flat();
+
+    // Fetch score & answer breakdown for attempted quizzes where score is published.
+    const enriched = await runInBatches(rawQuizzes, 10, async (q) => {
+      const isAttempted = Boolean(String(q.testStatus || '').trim());
+      const isPublished = String(q.publishToStudent || '').toLowerCase() === 'true';
+      const testConfigId = String(q.testSettingConfigId || '').trim();
+      const studentConfigId = String(q.testSettingStudentConfigId || '').trim();
+
+      if (!isAttempted || !isPublished || !testConfigId || !studentConfigId) {
+        return q;
+      }
+
+      const scoreRes = await this._fetchAuthedJson(
+        baseUrl,
+        '/stu_getStudentResultLikeQuestionPaper.json',
+        jar,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+          body: new URLSearchParams({
+            testConfigId,
+            testSettingStudentConfigId: studentConfigId,
+            param: 'Student',
+          }).toString(),
+        }
+      ).catch(() => null);
+
+      if (!scoreRes || !Array.isArray(scoreRes.headerJArray)) return q;
+      const header = scoreRes.headerJArray[0] || {};
+      const applicants = Array.isArray(scoreRes.applicants) ? scoreRes.applicants : null;
+
+      let correctCount = null;
+      let wrongCount = null;
+      let skippedCount = null;
+      if (applicants) {
+        let correct = 0;
+        let wrong = 0;
+        let skipped = 0;
+        for (const a of applicants) {
+          const isSkipped =
+            a.skippedFlag === true ||
+            String(a.skippedFlag).toLowerCase() === 'true' ||
+            a.notAttendedFlag === true ||
+            String(a.notAttendedFlag).toLowerCase() === 'true' ||
+            a.attemptFlag === false;
+          if (isSkipped) {
+            skipped += 1;
+          } else if (Number(a.result) === 1 || Number(a.obtainedMarks) > 0) {
+            correct += 1;
+          } else {
+            wrong += 1;
+          }
+        }
+        correctCount = correct;
+        wrongCount = wrong;
+        skippedCount = skipped;
+      }
+
+      return {
+        ...q,
+        _scoreHeader: header,
+        _totalQuestions: applicants ? applicants.length : null,
+        _correctCount: correctCount,
+        _wrongCount: wrongCount,
+        _skippedCount: skippedCount,
+      };
+    });
+
+    return {
+      term:
+        termId && termId !== 'all'
+          ? subjectResults[0]?.term || null
+          : { termId: 'all', semesterName: 'All Semesters' },
+      terms: allTerms,
+      quizzes: enriched,
+      updatedUpstreamSession: {
+        ...upstreamSession,
+        cookies: jar.toObject(),
+      },
+    };
+  }
+
   async logoutUpstream({ baseUrl, upstreamSession }) {
     if (!upstreamSession?.cookies) return;
     const jar = new CookieJar(upstreamSession.cookies);

@@ -889,6 +889,164 @@ function normalizeBulletinBoardResponse(raw = {}, syncedAt = new Date().toISOStr
   };
 }
 
+function parseJunoQuizDateTime(raw) {
+  if (!raw) return null;
+  const clean = String(raw)
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // Format 1: "06 Aug, 2026 (04:55 PM)"
+  const m1 = clean.match(/^(\d{1,2})\s+([A-Za-z]{3}),?\s+(\d{4})\s*\((\d{1,2}):(\d{2})\s*(AM|PM)\)$/i);
+  if (m1) {
+    const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+    const mon = months[m1[2].toLowerCase()];
+    if (mon === undefined) return null;
+    let hr = Number(m1[4]);
+    const min = Number(m1[5]);
+    const ampm = m1[6].toUpperCase();
+    if (ampm === 'PM' && hr < 12) hr += 12;
+    if (ampm === 'AM' && hr === 12) hr = 0;
+    // Construct IST timestamp (UTC+05:30)
+    return Date.UTC(Number(m1[3]), mon, Number(m1[1]), hr, min) - 330 * 60 * 1000;
+  }
+  // Format 2: "2026/12/20 20:05"
+  const m2 = clean.match(/^(\d{4})\/(\d{2})\/(\d{2})\s+(\d{2}):(\d{2})$/);
+  if (m2) {
+    return Date.UTC(Number(m2[1]), Number(m2[2]) - 1, Number(m2[3]), Number(m2[4]), Number(m2[5])) - 330 * 60 * 1000;
+  }
+  return null;
+}
+
+function normalizeQuizzesResponse(raw = {}, syncedAt = new Date().toISOString()) {
+  const termsList = normalizeTermsResponse(raw.terms || []);
+  const activeTerm = termsList.find((t) => t.isCurrent) || termsList[termsList.length - 1] || null;
+  const rawTerm = raw.term || null;
+  const term = rawTerm
+    ? {
+        termId: String(rawTerm.termId ?? rawTerm.semesterId ?? ''),
+        semesterName: toCleanString(rawTerm.semesterName ?? rawTerm.terms2Name, 'Current Semester'),
+      }
+    : activeTerm;
+
+  const seenIds = new Set();
+  const quizzes = (Array.isArray(raw.quizzes) ? raw.quizzes : [])
+    .map((q) => {
+      const id = String(
+        q.testSettingStudentConfigId || q.testSettingConfigId || q.testSettingId || ''
+      ).trim();
+      if (!id || seenIds.has(id)) return null;
+      seenIds.add(id);
+
+      const scheduleRaw = String(q.testSchedule || '')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const parts = scheduleRaw.split(/\s+to\s+/i);
+      const startDateText = parts[0] ? parts[0].trim() : null;
+      const endDateText = parts[1] ? parts[1].trim() : null;
+
+      const startTs = parseJunoQuizDateTime(startDateText);
+      const endTs = parseJunoQuizDateTime(endDateText);
+      const nowTs = parseJunoQuizDateTime(q.currentDateTime) ?? Date.now();
+
+      const rawStatus = toCleanString(q.testStatus, '');
+      let status = 'expired';
+      if (rawStatus) {
+        status = 'completed';
+      } else if (startTs !== null && nowTs < startTs) {
+        status = 'upcoming';
+      } else if (endTs !== null && nowTs <= endTs && (startTs === null || nowTs >= startTs)) {
+        status = 'active';
+      } else {
+        status = 'expired';
+      }
+
+      const header = q._scoreHeader || null;
+      const maxMarks = toNullableNumber(header?.testTotalMarks ?? q.totalMarks);
+      const obtainedMarks =
+        status === 'completed' && header?.showToStudent !== false
+          ? toNullableNumber(header?.totalObtainMarks)
+          : null;
+      const passingMarks = toNullableNumber(header?.testPassingMarks ?? q.passingMarks);
+      const totalQuestions = toNullableNumber(q._totalQuestions);
+      const correctCount = toNullableNumber(q._correctCount);
+      const wrongCount = toNullableNumber(q._wrongCount);
+      const skippedCount = toNullableNumber(q._skippedCount);
+      const percentage =
+        obtainedMarks !== null && maxMarks !== null && maxMarks > 0
+          ? Number(((obtainedMarks / maxMarks) * 100).toFixed(1))
+          : null;
+      const passed =
+        obtainedMarks !== null && passingMarks !== null ? obtainedMarks >= passingMarks : null;
+
+      return {
+        id,
+        testSettingId: String(q.testSettingId || ''),
+        testConfigId: String(q.testSettingConfigId || ''),
+        title: toCleanString(q.testName, 'Quiz'),
+        subjectName: toCleanString(q._subjectName, 'Subject'),
+        subjectCode: toCleanString(q._subjectCode),
+        subBatchId: toCleanString(q._subBatchId),
+        semesterName: toCleanString(q._semesterName),
+        termId: toCleanString(q._termId),
+        startDate: startDateText,
+        deadline: endDateText,
+        startTimestampMs: startTs,
+        deadlineTimestampMs: endTs,
+        durationMinutes: toNullableNumber(q.testDuration),
+        totalQuestions,
+        maxMarks,
+        obtainedMarks,
+        passingMarks,
+        correctCount,
+        wrongCount,
+        skippedCount,
+        percentage,
+        passed,
+        negativeMarksPercent: toNullableNumber(q.testSkippedNegativeMarks),
+        level: toCleanString(q.testLevel),
+        attemptStatus: rawStatus ? 'Submitted' : status === 'expired' ? 'Expired' : 'Not Attempted',
+        status,
+        scorePublished: String(q.publishToStudent || '').toLowerCase() === 'true',
+        resultAvailable: status === 'completed' && obtainedMarks !== null,
+        aiProtected: Boolean(q.aiProtected),
+      };
+    })
+    .filter(Boolean);
+
+  const statusOrder = { active: 0, upcoming: 1, completed: 2, expired: 3 };
+  quizzes.sort((a, b) => {
+    const oa = statusOrder[a.status] ?? 4;
+    const ob = statusOrder[b.status] ?? 4;
+    if (oa !== ob) return oa - ob;
+    const ta = a.deadlineTimestampMs ?? a.startTimestampMs ?? 0;
+    const tb = b.deadlineTimestampMs ?? b.startTimestampMs ?? 0;
+    return tb - ta;
+  });
+
+  const toAttemptCount = quizzes.filter((q) => q.status === 'active' || q.status === 'upcoming').length;
+  const attemptedCount = quizzes.filter((q) => q.status === 'completed' || q.status === 'expired').length;
+
+  return {
+    term,
+    terms: termsList,
+    quizzes,
+    counts: {
+      total: quizzes.length,
+      toAttempt: toAttemptCount,
+      attempted: attemptedCount,
+      upcoming: quizzes.filter((q) => q.status === 'upcoming').length,
+      active: quizzes.filter((q) => q.status === 'active').length,
+      completed: quizzes.filter((q) => q.status === 'completed').length,
+      expired: quizzes.filter((q) => q.status === 'expired').length,
+    },
+    lastSyncedAt: syncedAt,
+  };
+}
+
 module.exports = {
   normalizeAttendanceResponse,
   normalizeSubjectAttendanceLogsResponse,
@@ -907,4 +1065,5 @@ module.exports = {
   normalizeTimetableResponse,
   compareExamSchedulesDesc,
   normalizeBulletinBoardResponse,
+  normalizeQuizzesResponse,
 };
