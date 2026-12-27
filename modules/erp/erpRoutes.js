@@ -42,6 +42,7 @@ router.use(verifyToken, allowRoles('student'));
 
 router.get('/auth/status', erpLimiter, erpController.getStatus);
 router.post('/auth/login', erpAuthLimiter, validate(erpLoginSchema), erpController.login);
+router.post('/auth/restore', erpAuthLimiter, erpController.restore);
 router.post('/auth/logout', erpLimiter, erpController.logout);
 
 router.get('/overview', erpLimiter, erpController.getOverview);

@@ -340,6 +340,17 @@ function createErpController(service = defaultService) {
       }
     },
 
+    restore: async (req, res) => {
+      try {
+        const result = await service.restoreSession({
+          uid: req.user.uid,
+        });
+        return sendSuccess(res, result);
+      } catch (err) {
+        return handleErpError(res, err);
+      }
+    },
+
     logout: async (req, res) => {
       try {
         const result = await service.logout({

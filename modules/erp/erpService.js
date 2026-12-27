@@ -1,5 +1,6 @@
 const { ErpClient, ErpClientError } = require('./erpClient');
 const { ErpSessionStore } = require('./erpSessionStore');
+const { ErpLinkStore } = require('./erpLinkStore');
 const { ErpCache } = require('./erpCache');
 const {
   normalizeAttendanceResponse,
@@ -28,6 +29,13 @@ class ErpService {
   constructor(options = {}) {
     this.client = options.client || new ErpClient();
     this.sessionStore = options.sessionStore || new ErpSessionStore();
+    this.linkStore =
+      options.linkStore ||
+      new ErpLinkStore({
+        encryptionKey: this.sessionStore.explicitKey,
+        fallbackSecret: this.sessionStore.fallbackSecret,
+        isProduction: this.sessionStore.isProduction,
+      });
     this.cache =
       options.cache ||
       new ErpCache({
@@ -39,6 +47,7 @@ class ErpService {
     this.isEnabledFn =
       options.isEnabledFn || (() => process.env.ERP_INTEGRATION_ENABLED === 'true');
     this._keepAliveInFlight = new Map();
+    this._restoreInFlight = new Map();
   }
 
   isEnabled() {
@@ -57,19 +66,29 @@ class ErpService {
   async _requireSession(uid, sessionId) {
     this._assertEnabled();
 
-    const effectiveSessionId =
+    let effectiveSessionId =
       sessionId || (await this.sessionStore.getActiveSessionIdForUser(uid));
 
-    if (!effectiveSessionId) {
-      throw new ErpClientError('Your VCET ERP session is missing or has expired. Please sign in to ERP again.', {
-        status: 401,
-        code: 'ERP_SESSION_EXPIRED',
-      });
+    let record = effectiveSessionId
+      ? await this.sessionStore.getSession(uid, effectiveSessionId)
+      : null;
+
+    if (!effectiveSessionId || !record) {
+      const linkSummary = await this.linkStore.getLinkSummary(uid);
+      if (linkSummary?.status === 'connected') {
+        const restored = await this.restoreSession({ uid });
+        effectiveSessionId = restored.erpSessionId;
+        record = await this.sessionStore.getSession(uid, effectiveSessionId);
+      } else if (linkSummary && (linkSummary.status === 'expired' || linkSummary.status === 'revoked')) {
+        throw new ErpClientError(
+          'Your VCET ERP credentials expired or were revoked. Please sign in to ERP again.',
+          { status: 401, code: 'ERP_CREDENTIALS_CHANGED' }
+        );
+      }
     }
 
-    const record = await this.sessionStore.getSession(uid, effectiveSessionId);
-    if (!record) {
-      throw new ErpClientError('Your VCET ERP session has expired. Please sign in to ERP again.', {
+    if (!effectiveSessionId || !record) {
+      throw new ErpClientError('Your VCET ERP session is missing or has expired. Please sign in to ERP again.', {
         status: 401,
         code: 'ERP_SESSION_EXPIRED',
       });
@@ -139,10 +158,72 @@ class ErpService {
       }
     }
 
+    const linkSummary = await this.linkStore.getLinkSummary(uid);
+
     if (!activeId || !record) {
+      if (linkSummary?.status === 'connected') {
+        if (verifyUpstream) {
+          try {
+            const restored = await this.restoreSession({ uid });
+            return {
+              enabled: true,
+              connected: true,
+              linked: true,
+              erpLoginId: linkSummary.erpLoginId,
+              linkStatus: 'connected',
+              upstreamReachable: true,
+              erpSessionId: restored.erpSessionId,
+              autoRenewed: true,
+              reason: null,
+            };
+          } catch (err) {
+            if (err?.code === 'ERP_CREDENTIALS_CHANGED') {
+              return {
+                enabled: true,
+                connected: false,
+                linked: true,
+                erpLoginId: linkSummary.erpLoginId,
+                linkStatus: 'expired',
+                reason: 'ERP_CREDENTIALS_CHANGED',
+              };
+            }
+            return {
+              enabled: true,
+              connected: false,
+              linked: true,
+              erpLoginId: linkSummary.erpLoginId,
+              linkStatus: 'connected',
+              upstreamReachable: false,
+              reason: err?.code || 'ERP_UPSTREAM_UNAVAILABLE',
+            };
+          }
+        }
+        return {
+          enabled: true,
+          connected: false,
+          linked: true,
+          erpLoginId: linkSummary.erpLoginId,
+          linkStatus: 'connected',
+          reason: 'ERP_SESSION_RESTORE_AVAILABLE',
+        };
+      }
+
+      if (linkSummary && (linkSummary.status === 'expired' || linkSummary.status === 'revoked')) {
+        return {
+          enabled: true,
+          connected: false,
+          linked: true,
+          erpLoginId: linkSummary.erpLoginId,
+          linkStatus: linkSummary.status,
+          reason: 'ERP_CREDENTIALS_CHANGED',
+        };
+      }
+
       return {
         enabled: true,
         connected: false,
+        linked: false,
+        linkStatus: null,
         reason: 'ERP_SESSION_REQUIRED',
       };
     }
@@ -151,6 +232,9 @@ class ErpService {
       return {
         enabled: true,
         connected: true,
+        linked: Boolean(linkSummary),
+        erpLoginId: linkSummary?.erpLoginId ?? null,
+        linkStatus: linkSummary?.status ?? 'connected',
         erpSessionId: activeId,
         reason: null,
       };
@@ -224,11 +308,130 @@ class ErpService {
       authResult.upstreamSession
     );
 
+    await this.linkStore.upsertLink({
+      userId: uid,
+      erpLoginId: loginId,
+      password,
+      upstreamSession: authResult.upstreamSession,
+      sessionExpiresAt: expiresAt,
+    });
+
     return {
       erpSessionId: sessionId,
       expiresAt,
       studentHint: authResult.studentHint || null,
+      linked: true,
+      erpLoginId: String(loginId).trim(),
     };
+  }
+
+  async restoreSession({ uid }) {
+    this._assertEnabled();
+
+    const existingPromise = this._restoreInFlight.get(uid);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const promise = (async () => {
+      const existingId = await this.sessionStore.getActiveSessionIdForUser(uid);
+      if (existingId) {
+        const existingRecord = await this.sessionStore.getSession(uid, existingId);
+        if (existingRecord) {
+          const summary = await this.linkStore.getLinkSummary(uid);
+          return {
+            restored: true,
+            erpSessionId: existingId,
+            expiresAt: existingRecord.expiresAt || null,
+            linked: Boolean(summary),
+            erpLoginId: summary?.erpLoginId ?? null,
+          };
+        }
+      }
+
+      const link = await this.linkStore.getLinkWithSecrets(uid);
+      if (!link) {
+        throw new ErpClientError(
+          'No linked VCET ERP account found. Please sign in to ERP.',
+          { status: 401, code: 'ERP_NOT_LINKED' }
+        );
+      }
+
+      if (link.status === 'revoked' || link.status === 'expired') {
+        throw new ErpClientError(
+          'Your VCET ERP credentials expired or were revoked. Please sign in again.',
+          { status: 401, code: 'ERP_CREDENTIALS_CHANGED' }
+        );
+      }
+
+      const { loginId, password, upstreamSession: savedUpstream } = link.secrets || {};
+      if (!loginId || !password) {
+        await this.linkStore.markStatus(uid, 'expired');
+        throw new ErpClientError(
+          'Stored ERP link is incomplete. Please sign in to ERP again.',
+          { status: 401, code: 'ERP_CREDENTIALS_CHANGED' }
+        );
+      }
+
+      let nextUpstream = null;
+      if (savedUpstream) {
+        try {
+          const keepAlive = await this.client.keepAliveSession({
+            upstreamSession: savedUpstream,
+          });
+          nextUpstream = keepAlive.updatedUpstreamSession || savedUpstream;
+        } catch (err) {
+          if (err?.code !== 'ERP_SESSION_EXPIRED') {
+            throw err;
+          }
+        }
+      }
+
+      if (!nextUpstream) {
+        try {
+          const authResult = await this.client.authenticate({ loginId, password });
+          if (!authResult || !authResult.upstreamSession) {
+            throw new ErpClientError('Failed to restore VCET ERP session.', {
+              status: 502,
+              code: 'ERP_UPSTREAM_INVALID_RESPONSE',
+            });
+          }
+          nextUpstream = authResult.upstreamSession;
+        } catch (err) {
+          if (
+            err?.code === 'ERP_INVALID_CREDENTIALS' ||
+            err?.code === 'ERP_STUDENT_ACCOUNT_REQUIRED'
+          ) {
+            await this.linkStore.markStatus(uid, 'expired');
+            await this.cache.invalidateUser(uid);
+            throw new ErpClientError(
+              'Your VCET ERP password appears to have changed. Please sign in again.',
+              { status: 401, code: 'ERP_CREDENTIALS_CHANGED' }
+            );
+          }
+          throw err;
+        }
+      }
+
+      const { sessionId, expiresAt } = await this.sessionStore.createSession(
+        uid,
+        nextUpstream
+      );
+      await this.linkStore.updateRestoredSession(uid, nextUpstream, expiresAt);
+
+      return {
+        restored: true,
+        erpSessionId: sessionId,
+        expiresAt,
+        linked: true,
+        erpLoginId: link.erpLoginId,
+      };
+    })().finally(() => {
+      this._restoreInFlight.delete(uid);
+    });
+
+    this._restoreInFlight.set(uid, promise);
+    return promise;
   }
 
   async getAttendance({ uid, sessionId, refresh = false }) {
@@ -561,7 +764,9 @@ class ErpService {
       await this.sessionStore.deleteSession(uid, effectiveSessionId);
     }
 
-    return { loggedOut: true };
+    await this.linkStore.deleteLink(uid);
+
+    return { loggedOut: true, unlinked: true };
   }
 }
 

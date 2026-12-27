@@ -60,6 +60,12 @@ enum NotificationStatus {
   failed
 }
 
+enum ErpLinkStatus {
+  connected
+  expired
+  revoked
+}
+
 model User {
   id                  String             @id @default(uuid())
   fullName            String
@@ -123,6 +129,7 @@ tokenVersion        Int                @default(0)
   auditLogsPerformed    AuditLog[]
   notificationLogs      NotificationLog[]
   complaintSettingsEdits ComplaintSettings[]
+  erpAccountLink        ErpAccountLink?
 
   @@index([email])
   @@index([role])
@@ -144,6 +151,23 @@ model RefreshToken {
 
   @@index([userId])
   @@index([token])
+}
+
+model ErpAccountLink {
+  id               String        @id @default(uuid())
+  userId           String        @unique
+  erpLoginId       String
+  encryptedSecrets String
+  status           ErpLinkStatus @default(connected)
+  sessionExpiresAt DateTime?
+  lastRestoredAt   DateTime?
+  lastVerifiedAt   DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 model DeviceToken {
