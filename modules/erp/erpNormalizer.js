@@ -772,8 +772,38 @@ function normalizeTimetableResponse(raw = {}, syncedAt = new Date().toISOString(
   };
 }
 
+function sanitizeBulletinHtml(rawHtml) {
+  if (!rawHtml) return '';
+  let html = String(rawHtml);
+  // Remove dangerous or non-content tags completely with their inner content
+  html = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<\s*(script|style|iframe|object|embed|noscript|svg|form|input|button|textarea|select)[^>]*>[\s\S]*?<\/\s*\1\s*>/gi, '')
+    .replace(/<\s*(script|style|iframe|object|embed|meta|link|base)[^>]*\/?>/gi, '');
+
+  // Strip inline event handlers (onClick, onload, etc.)
+  html = html.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+
+  // Sanitize href attributes: only allow http(s), mailto, tel
+  html = html.replace(
+    /(<a\b[^>]*?\bhref\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
+    (match, prefix, dq, sq, bare) => {
+      const url = (dq ?? sq ?? bare ?? '').trim();
+      if (/^(https?:\/\/|mailto:|tel:)/i.test(url)) {
+        return `${prefix}"${url.replace(/"/g, '&quot;')}"`;
+      }
+      return `${prefix}"#"`;
+    }
+  );
+
+  // Remove leading "New Post:" boilerplate if it's the very first text block
+  html = html.replace(/^\s*(?:<(?:p|div|strong|b|span)[^>]*>\s*)*New Post\s*:?\s*(?:<\/(?:p|div|strong|b|span)>\s*)*(?:<br\s*\/?>\s*)*/i, '');
+
+  return html.trim();
+}
+
 function decodeBulletinHtml(raw) {
-  if (!raw) return { title: 'Bulletin Post', body: '', links: [] };
+  if (!raw) return { title: 'Bulletin Post', body: '', bodyHtml: '', links: [] };
   let decoded = String(raw);
   if (decoded.includes('%')) {
     try {
@@ -783,10 +813,12 @@ function decodeBulletinHtml(raw) {
     }
   }
 
+  const bodyHtml = sanitizeBulletinHtml(decoded);
+
   const links = [];
   const linkRegex = /<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let lm;
-  while ((lm = linkRegex.exec(decoded)) !== null) {
+  while ((lm = linkRegex.exec(bodyHtml)) !== null) {
     const url = lm[1].trim();
     const label = lm[2].replace(/<[^>]+>/g, '').trim() || url;
     if (/^https?:\/\//i.test(url)) {
@@ -794,11 +826,38 @@ function decodeBulletinHtml(raw) {
     }
   }
 
-  const textWithBreaks = decoded
+  // Convert HTML tables cleanly for plain-text fallback so cells stay on the same row
+  const withReadableTables = bodyHtml.replace(
+    /<table\b[^>]*>([\s\S]*?)<\/table>/gi,
+    (_, tableInner) => {
+      const rows = [];
+      const trRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+      let trMatch;
+      while ((trMatch = trRegex.exec(tableInner)) !== null) {
+        const cells = [];
+        const cellRegex = /<(?:td|th)\b[^>]*>([\s\S]*?)<\/(?:td|th)>/gi;
+        let cellMatch;
+        while ((cellMatch = cellRegex.exec(trMatch[1])) !== null) {
+          const cellText = cellMatch[1]
+            .replace(/<br\s*\/?>/gi, ' ')
+            .replace(/<[^>]+>/g, ' ')
+            .replace(/&nbsp;/gi, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (cellText) cells.push(cellText);
+        }
+        if (cells.length > 0) rows.push(cells.join(' | '));
+      }
+      return rows.length > 0 ? `\n${rows.join('\n')}\n` : '\n';
+    }
+  );
+
+  const textWithBreaks = withReadableTables
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/p>/gi, '\n')
     .replace(/<\/div>/gi, '\n')
     .replace(/<\/li>/gi, '\n')
+    .replace(/<\/h[1-6]>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&ndash;/gi, '–')
@@ -817,7 +876,7 @@ function decodeBulletinHtml(raw) {
 
   const title = lines[0] || 'Bulletin Post';
   const body = lines.join('\n\n');
-  return { title, body, links };
+  return { title, body, bodyHtml, links };
 }
 
 function parseBulletinTimestampMs(dateStr, timeStr) {
@@ -841,7 +900,7 @@ function normalizeBulletinBoardResponse(raw = {}, syncedAt = new Date().toISOStr
       const time = toCleanString(p.time || '');
       const dateLabel = [date, time].filter(Boolean).join(' · ') || null;
       const timestampMs = parseBulletinTimestampMs(date, time);
-      const { title, body, links } = decodeBulletinHtml(p.description);
+      const { title, body, bodyHtml, links } = decodeBulletinHtml(p.description);
 
       const rawAtts = Array.isArray(p.attachments) ? p.attachments : [];
       const attachments = rawAtts
@@ -871,6 +930,7 @@ function normalizeBulletinBoardResponse(raw = {}, syncedAt = new Date().toISOStr
         timestampMs,
         title,
         body,
+        bodyHtml,
         isNew: Boolean(p.latestPost),
         links,
         attachments,

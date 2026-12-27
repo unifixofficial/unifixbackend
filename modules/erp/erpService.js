@@ -482,7 +482,7 @@ class ErpService {
     return this._executeWithSession({
       uid,
       sessionId,
-      resourceKey: `bulletin:${safeLimit}:${safeOffset}`,
+      resourceKey: `bulletin_v2:${safeLimit}:${safeOffset}`,
       ttlSeconds: 180,
       refresh,
       fetcher: (upstreamSession) =>
